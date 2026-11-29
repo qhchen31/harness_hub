@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { createConnection } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -6,7 +7,8 @@ import { spawnDetached, type NativePipeConnection } from '../platform/windows.js
 import { endpointFor, readDiscovery, type Discovery, type Lifecycle } from './lifecycle.js';
 
 export type Caller = 'agy' | 'dsh' | 'codex';
-export type Owner = { caller: Caller; nativeId?: string; disconnected?: boolean };
+type CallerIdentity = { caller: Caller; nativeId?: string; shimId?: string };
+export type Owner = { caller: Caller; nativeId?: string; id: string; disconnected?: boolean };
 type Frame = Record<string, unknown>;
 type Greeting = 'welcome' | 'nested' | 'draining' | 'stale' | 'denied';
 
@@ -91,7 +93,10 @@ export function acceptControl(
         refuse('draining');
         return;
       }
-      owner = { caller, nativeId: typeof frame.nativeId === 'string' ? frame.nativeId : undefined };
+      const shimId = typeof frame.shimId === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(frame.shimId)
+        ? frame.shimId : randomUUID();
+      const id = createHash('sha256').update(JSON.stringify([stream.clientPid, shimId, caller])).digest('hex');
+      owner = { caller, id, nativeId: typeof frame.nativeId === 'string' ? frame.nativeId : undefined };
       clearTimeout(timer);
       sendFrame(stream, { type: 'welcome', generation: discovery.generation });
       return;
@@ -162,7 +167,7 @@ export class ControlClient {
     });
   }
 
-  static async connect(info: Discovery, owner: Owner): Promise<ControlClient | Exclude<Greeting, 'welcome'>> {
+  static async connect(info: Discovery, owner: CallerIdentity): Promise<ControlClient | Exclude<Greeting, 'welcome'>> {
     const stream = createConnection(info.endpoint);
     const client = new ControlClient(stream);
     const greeting = await new Promise<Greeting | undefined>((resolve) => {
@@ -217,7 +222,7 @@ export class ControlClient {
   }
 }
 
-export async function connectMode1(directory: string, owner: Owner): Promise<ControlClient | 'nested'> {
+export async function connectMode1(directory: string, owner: CallerIdentity): Promise<ControlClient | 'nested'> {
   const endpoint = endpointFor(directory);
   const daemon = fileURLToPath(new URL('./main.js', import.meta.url));
   let nextSpawn = 0;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -14,6 +14,8 @@ import { endpointFor, Lifecycle, readDiscovery, runtimeDirectory } from '../src/
 
 test('two independent Daemons race for one instance, reject a stale generation and elect a successor', { timeout: 20_000 }, async () => {
   const directory = runtimeDirectory(mkdtempSync(path.join(tmpdir(), 'mhh-mode1-')));
+  const orphan = path.join(directory, 'dsh-acp-741288d9-8a67-4fa0-89aa-9c03041e1625.yml');
+  writeFileSync(orphan, 'old temporary patch');
   const endpoint = endpointFor(directory);
   const daemon = fileURLToPath(new URL('../src/daemon/main.js', import.meta.url));
   const children = [0, 1].map(() => spawn(process.execPath, [daemon, '--runtime', directory], {
@@ -34,6 +36,7 @@ test('two independent Daemons race for one instance, reject a stale generation a
   };
   try {
     const first = await waitForDiscovery();
+    assert.equal(existsSync(orphan), false);
     const winner = children.find((child) => child.pid === first.pid);
     const loser = children.find((child) => child !== winner);
     assert.ok(winner && loser);

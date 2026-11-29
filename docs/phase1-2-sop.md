@@ -179,3 +179,13 @@ M0 用 `npm.cmd install --save-exact` 冻结运行依赖，用 `npm.cmd install 
 - P1-2 已验证同一个 MCP shim 在 Daemon 强杀后重新接入下一代。重连建立新控制会话，提权归零。在途写操作丢失确认时返回 `OUTCOME_UNKNOWN`，由调用方先核对历史或任务快照。
 - P1-3 在协议取消后最多等待 5 秒。超时终止受影响的 Worker Job，确认退出后释放其租约。同 Job 的其他在途任务收到 `WORKER_LOST`。独立权限槽继续工作。
 - Phase 1 与 Web 确定性用例分别通过 9 项和 3 项，Phase 2 HTTP 冒烟通过。`web-token.cmd` 已从仓库外目录实测取码并完成同源登录。
+
+### P2 复验
+
+- **P2-1**。v2.1 §4.2 规定空闲回收条件与竞态处理。当前默认空闲期为 30 秒，可用 `config.json` 的 `idle_timeout_ms` 调整。
+- **P2-2**。本机 AGY 的 `session/list` 返回 `updatedAt`，未提供 `runState`，`session/status` 返回方法未实现。缺少可靠状态时，`hub_list_sessions` 保持 `occupied: true`，并返回 `occupancy_unknown: true`。恢复这类历史前需确认原生会话空闲，再显式使用 `force_resume`。Hub 内部租约仍由原守卫裁决。
+- **P2-3**。任务快照和幂等重取按 shim 身份校验。同一运行中的 shim 重连后仍可读回旧任务结果。升级前的无归属快照继续保存在数据库中，MCP 查询只返回归属已确认的结果。审批与会话控制沿用连接级权限。
+- **P2-4**。逐一校验 `allowed_roots` 的真实路径。失效目录可跳过，访问路径只在命中至少一个可用根目录时获准。
+- **P2-5**。v2.1 §4.3 的 `set_policy` 调整权限和模型，`effort` 通过 `hub_open_session` 设置。关联修复确保 ACP 先完成模型选择再调整权限，配置期间暂停派发，关闭等待配置操作完成。
+- **P2-6**。选主成功的 Daemon 在启动时清理运行目录中的 `dsh-acp-<UUID>.yml` 临时文件。普通文件以外的项目和无关文件不在清理范围内。`web-token.cmd` 自 `beeac37` 起已跟踪。
+- 回归通过 Phase 1 的 10 项用例、Web 的 3 项用例、三端全量真实冒烟和 Phase 2 HTTP 冒烟。用临时旧版数据库及真实管道复验了归属迁移、跨 shim 拒绝与同 shim 重连取回。

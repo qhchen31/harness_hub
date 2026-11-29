@@ -33,18 +33,16 @@ export class AgyAcpAdapter extends GenericAcpAdapter {
     return false;
   }
 
-  protected occupied(item: History): boolean {
+  protected occupied(item: History): boolean | 'unknown' {
     const state = item.runState ?? item._meta?.runState;
+    if (typeof state !== 'string' || !state) return 'unknown';
     return state !== 'RUN_STATE_IDLE';
   }
 
   protected async policy(slot: Slot, id: string, options: ConfigOption[], permission: Permission): Promise<void> {
     const mode = permission === 'read-only' ? 'plan' : permission === 'manual-approval' ? 'default' : 'auto';
-    const config = options.find(({ id }) => id === 'mode');
-    if (config) {
-      if (config.currentValue !== mode) {
-        await this.request(slot, 'session/set_config_option', { sessionId: id, configId: 'mode', value: mode });
-      }
+    if (options.some(({ id }) => id === 'mode')) {
+      await this.request(slot, 'session/set_config_option', { sessionId: id, configId: 'mode', value: mode });
     } else {
       await this.request(slot, 'session/set_mode', { sessionId: id, modeId: mode });
     }

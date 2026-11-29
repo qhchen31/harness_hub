@@ -26,7 +26,8 @@ test('approval returns all snapshots early, expires once, and disconnect denies 
     session.native.permission = 'read-only';
     releases.push(session.hubId);
   }, () => assert.fail('Cooperative cancellation must not stop any Job'), 120, 4_000);
-  const owner: Owner = { caller: 'agy' };
+  const owner: Owner = { caller: 'agy', id: 'owner' };
+  const otherShim: Owner = { ...owner, id: 'other-shim' };
   const session = (id: string, permission: NativeSession['permission'], sessionOwner = owner): HubSession => ({
     hubId: id, owner: sessionOwner, harness: 'dsh', adapter, key: id,
     native: { nativeId: id, cwd: '.', permission },
@@ -34,21 +35,26 @@ test('approval returns all snapshots early, expires once, and disconnect denies 
   try {
     const first = session('ttl', 'manual-approval');
     const ids = tasks.start([first, session('other', 'read-only')], 'test');
-    const initial = await tasks.wait(ids, 4_000, 30);
+    const initial = await tasks.wait(owner, ids, 4_000, 30);
     assert.equal(initial.length, 2);
     assert.equal(initial[0].status, 'pending_approval');
     assert.ok(initial[0].approval_id && initial[0].expires_at && initial[0].next_action);
-    assert.throws(() => tasks.approve({ caller: 'agy' }, initial[0].approval_id!, 'allow_once'), { code: 'APPROVAL_EXPIRED' });
+    await assert.rejects(tasks.wait(otherShim, ids, 0, 30), { code: 'INVALID_REQUEST' });
+    assert.throws(() => tasks.approve({ ...owner }, initial[0].approval_id!, 'allow_once'), { code: 'APPROVAL_EXPIRED' });
     t.mock.timers.tick(120);
     await nextTurn();
     assert.throws(() => tasks.approve(owner, initial[0].approval_id!, 'allow_once'), { code: 'APPROVAL_EXPIRED' });
     const disconnected = session('disconnect', 'manual-approval');
     const next = tasks.start([disconnected], 'test');
-    assert.equal((await tasks.wait(next, 3_000, 10))[0].status, 'pending_approval');
+    assert.equal((await tasks.wait(owner, next, 3_000, 10))[0].status, 'pending_approval');
     await tasks.endSession(disconnected);
-    const reconnected = session('reconnected', 'read-only', { caller: 'agy' });
+    const reconnected = session('reconnected', 'read-only', { ...owner });
     const fresh = tasks.start([reconnected], 'test');
-    assert.equal((await tasks.wait(fresh, 3_000, 3))[0].truncated, true);
+    assert.equal((await tasks.wait(reconnected.owner, fresh, 3_000, 3))[0].truncated, true);
+    assert.equal((await tasks.wait(reconnected.owner, [ids[1]], 0, 30))[0].text, 'already done');
+    await assert.rejects(tasks.wait(otherShim, [ids[1]], 0, 30), { code: 'INVALID_REQUEST' });
+    store.db.prepare("INSERT INTO tasks(id, snapshot) VALUES ('legacy', '{\"status\":\"completed\"}')").run();
+    await assert.rejects(tasks.wait(owner, ['legacy'], 0, 30), { code: 'INVALID_REQUEST' });
     assert.deepEqual(decisions, ['deny', 'deny', 'deny']);
     assert.deepEqual(cancellations, ['ttl', 'disconnect']);
     assert.deepEqual(releases, ['ttl', 'disconnect']);
@@ -61,7 +67,7 @@ test('approval returns all snapshots early, expires once, and disconnect denies 
 test('a stuck cancellation tears down only its worker and releases leases after confirmed exit', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const store = new HubStore(':memory:');
-  const owner: Owner = { caller: 'agy' };
+  const owner: Owner = { caller: 'agy', id: 'owner' };
   const stopped = Promise.withResolvers<void>();
   const nativeTurn = Promise.withResolvers<string>();
   let stops = 0;
@@ -102,13 +108,13 @@ test('a stuck cancellation tears down only its worker and releases leases after 
     assert.equal(tasks.busy('target'), true);
     stopped.resolve();
     await cancelling;
-    const snapshots = await tasks.wait(ids, 0, 20);
+    const snapshots = await tasks.wait(owner, ids, 0, 20);
     assert.deepEqual(snapshots.map(({ status }) => status), ['cancelled', 'failed', 'running']);
     assert.equal(snapshots[1].error?.code, 'WORKER_LOST');
     assert.equal(released, 1);
     nativeTurn.resolve('late');
     await nextTurn();
-    assert.equal((await tasks.wait([ids[0]], 0, 20))[0].status, 'cancelled');
+    assert.equal((await tasks.wait(owner, [ids[0]], 0, 20))[0].status, 'cancelled');
     assert.equal(store.conversations(10).length, 3);
   } finally {
     store.db.close();

@@ -15,6 +15,9 @@ test('canonical paths reject junction escapes and unlisted UNC before accessing 
     mkdirSync(outside);
     symlinkSync(outside, path.join(root, 'escape'), 'junction');
     assert.equal(resolveWorkingDir(root, [root]).toLowerCase(), root.toLowerCase());
+    const missing = path.join(folder, 'removed-drive');
+    assert.equal(resolveWorkingDir(root, [missing, root]).toLowerCase(), root.toLowerCase());
+    assert.throws(() => resolveWorkingDir(root, [missing]), { code: 'POLICY_UNENFORCEABLE' });
     assert.throws(() => resolveWorkingDir(path.join(root, 'escape'), [root]), { code: 'POLICY_UNENFORCEABLE' });
     assert.throws(() => resolveWorkingDir('\\\\unlisted\\share', [root]), { code: 'POLICY_UNENFORCEABLE' });
     assert.throws(() => resolveWorkingDir('library\\path', [root]), { code: 'INVALID_REQUEST' });

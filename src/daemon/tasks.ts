@@ -67,10 +67,10 @@ export class Tasks {
     });
   }
 
-  async wait(ids: string[], budgetMs: number, maxChars: number): Promise<Snapshot[]> {
+  async wait(owner: Owner, ids: string[], budgetMs: number, maxChars: number): Promise<Snapshot[]> {
     const end = Date.now() + budgetMs;
     while (true) {
-      const all = ids.map((id) => this.snapshot(id, maxChars));
+      const all = ids.map((id) => this.snapshot(owner, id, maxChars));
       const remaining = end - Date.now();
       if (remaining <= 0 || all.some(({ status }) => status === 'pending_approval') || all.every(({ status }) => terminal(status))) {
         return all;
@@ -227,15 +227,16 @@ export class Tasks {
 
   private change(task: Task, status: Status, extra?: Partial<Snapshot>): void {
     Object.assign(task.snapshot, extra, { status });
-    this.store.saveSnapshot(task.snapshot.task_id, task.snapshot);
+    this.store.saveSnapshot(task.snapshot.task_id, task.snapshot, task.session.owner.id);
     this.events.emit('change');
   }
 
-  private snapshot(id: string, maxChars: number): Snapshot {
+  private snapshot(owner: Owner, id: string, maxChars: number): Snapshot {
     const task = this.running.get(id);
-    const saved = this.store.readSnapshot(id) as Snapshot | undefined;
-    const snapshot = task?.snapshot ?? saved;
-    if (!snapshot) return invalid('Unknown task_id');
+    const snapshot = task
+      ? (task.session.owner.id === owner.id ? task.snapshot : undefined)
+      : this.store.readSnapshot(id, owner.id) as Snapshot | undefined;
+    if (!snapshot) return invalid('Task is unavailable to this shim');
     if (!task && !terminal(snapshot.status)) {
       const failure = errorResult(new HubError('OUTCOME_UNKNOWN', 'The task ended without a confirmed result', 'Inspect native history before retrying'));
       return { task_id: id, hub_session_id: snapshot.hub_session_id, status: 'failed', ...failure };

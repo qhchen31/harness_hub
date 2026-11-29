@@ -34,7 +34,7 @@ export class HubStore {
         hub_id TEXT PRIMARY KEY, harness TEXT NOT NULL, store TEXT NOT NULL, native_id TEXT NOT NULL, alias TEXT
       );
       CREATE UNIQUE INDEX IF NOT EXISTS session_alias ON sessions(harness, store, alias) WHERE alias IS NOT NULL;
-      CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, snapshot TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, snapshot TEXT NOT NULL, owner_id TEXT);
       CREATE TABLE IF NOT EXISTS conversation (
         id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, hub_id TEXT NOT NULL, caller_harness TEXT, harness TEXT NOT NULL,
         model TEXT, native_id TEXT NOT NULL, cwd TEXT NOT NULL,
@@ -43,6 +43,9 @@ export class HubStore {
     `);
     if (!this.db.prepare('PRAGMA table_info(conversation)').all().some((column) => column.name === 'caller_harness')) {
       this.db.exec('ALTER TABLE conversation ADD COLUMN caller_harness TEXT');
+    }
+    if (!this.db.prepare('PRAGMA table_info(tasks)').all().some((column) => column.name === 'owner_id')) {
+      this.db.exec('ALTER TABLE tasks ADD COLUMN owner_id TEXT');
     }
   }
 
@@ -80,12 +83,13 @@ export class HubStore {
       .run(session.hubId, session.harness, session.store, session.nativeId, session.alias ?? null);
   }
 
-  saveSnapshot(id: string, snapshot: object): void {
-    this.db.prepare('INSERT OR REPLACE INTO tasks VALUES(?,?)').run(id, JSON.stringify(snapshot));
+  saveSnapshot(id: string, snapshot: object, owner: string): void {
+    this.db.prepare('INSERT INTO tasks(id,snapshot,owner_id) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot')
+      .run(id, JSON.stringify(snapshot), owner);
   }
 
-  readSnapshot(id: string): Record<string, unknown> | undefined {
-    const row = this.db.prepare('SELECT snapshot FROM tasks WHERE id=?').get(id);
+  readSnapshot(id: string, owner: string): Record<string, unknown> | undefined {
+    const row = this.db.prepare('SELECT snapshot FROM tasks WHERE id=? AND owner_id=?').get(id, owner);
     if (row) return JSON.parse(String(row.snapshot)) as Record<string, unknown>;
   }
 

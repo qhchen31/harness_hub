@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
-import { desktopPatch } from '../src/adapters/dsh-patch.js';
+import { desktopPatch, removeOrphanedDshPatches } from '../src/adapters/dsh-patch.js';
 
 test('DSH patch includes the specified provider entry and narrowly scoped writable-slot settings', () => {
   const folder = mkdtempSync(path.join(tmpdir(), 'mhh-dsh-'));
@@ -22,6 +22,17 @@ test('DSH patch includes the specified provider entry and narrowly scoped writab
     assert.deepEqual(writable.map((entry: { id: string }) => entry.id), ['llm-pi-ai', 'approval', 'sandbox-policy']);
     assert.equal(writable[1].config.policy, 'ask');
     assert.equal(writable[2].config.mode, 'read-only');
+    const orphan = path.join(folder, 'dsh-acp-741288d9-8a67-4fa0-89aa-9c03041e1625.yml');
+    const unrelated = path.join(folder, 'dsh-acp-user-notes.yml');
+    const directory = path.join(folder, 'dsh-acp-741288d9-8a67-4fa0-89aa-9c03041e1626.yml');
+    writeFileSync(orphan, 'old temporary patch');
+    writeFileSync(unrelated, 'preserve this file');
+    mkdirSync(directory);
+    removeOrphanedDshPatches(folder);
+    assert.equal(existsSync(orphan), false);
+    assert.equal(existsSync(directory), true);
+    assert.equal(existsSync(credentialPath), true);
+    assert.equal(readFileSync(unrelated, 'utf8'), 'preserve this file');
     assert.equal(readFileSync(file, 'utf8'), content);
   } finally {
     rmSync(folder, { recursive: true, force: true });

@@ -15,7 +15,14 @@ export function resolveWorkingDir(input: string, allowedRoots: string[]): string
     throw new HubError('POLICY_UNENFORCEABLE', 'UNC path is outside explicitly configured roots', 'Select an allowed directory');
   }
   const cwd = realpathSync.native(resolved);
-  if (!allowedRoots.some((root) => contains(realpathSync.native(root), cwd))) {
+  if (!allowedRoots.some((root) => {
+    try {
+      return contains(realpathSync.native(root), cwd);
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR', 'ENODEV'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
+      throw error;
+    }
+  })) {
     throw new HubError('POLICY_UNENFORCEABLE', 'Working directory is outside allowed_roots', 'Select an allowed directory');
   }
   if (!statSync(cwd).isDirectory()) return invalid('working_dir must be a directory');
@@ -45,6 +52,7 @@ export interface HubSession {
   native: NativeSession;
   key: string;
   closing?: Promise<void>;
+  reconfiguring?: Promise<void>;
 }
 
 const levels: Permission[] = ['read-only', 'manual-approval', 'allow-all'];
@@ -73,7 +81,7 @@ export class Sessions {
 
   get(hubId: string, owner: Owner): HubSession {
     const session = this.active.get(hubId);
-    if (!session || session.owner !== owner || session.closing || session.native.worker?.stopping) {
+    if (!session || session.owner !== owner || session.closing || session.reconfiguring || session.native.worker?.stopping) {
       throw new HubError('SESSION_BUSY', 'Session is unavailable to this shim', 'Open or resume the native session');
     }
     return session;
@@ -112,6 +120,9 @@ export class Sessions {
         if (!match) return invalid('Native session could not be found');
         const historical = this.directory(historyCwd(harness, match.cwd));
         if (historical.toLowerCase() !== cwd.toLowerCase()) return invalid('working_dir differs from the native session');
+        if (match.occupancyUnknown && !options.force) {
+          throw new HubError('SESSION_BUSY', 'Native GUI occupancy is unknown', 'Confirm the native session is idle, then use force_resume explicitly');
+        }
         if (match.active && !options.force) throw new HubError('SESSION_BUSY', 'Native GUI session appears active', 'Close it or use force_resume explicitly');
         rawCwd = match.cwd;
       }
@@ -160,20 +171,36 @@ export class Sessions {
         hub_session_id: live?.hubId ?? null, native_session_id: item.nativeId,
         working_dir: historyCwd(harness, item.cwd), title: item.title, model: live?.native.model ?? item.model,
         permission: live?.native.permission ?? null, occupied: item.active || this.leases.has(key),
+        occupancy_unknown: item.occupancyUnknown && !this.leases.has(key) ? true : undefined,
       };
     });
   }
 
   async policy(session: HubSession, permission: Permission, model?: string): Promise<object> {
     this.checkPermission(permission);
-    await session.adapter.applyConfig(session.native, { permission, model });
+    const update = session.adapter.applyConfig(session.native, { permission, model });
+    session.reconfiguring = update;
+    try {
+      await update;
+    } catch (error) {
+      const worker = session.native.worker;
+      if (worker?.stopping) {
+        await worker.stop();
+        this.forgetWorker(worker);
+      }
+      throw error;
+    } finally {
+      session.reconfiguring = undefined;
+    }
     return { permission: session.native.permission, model: session.native.model, warnings: this.writeWarnings(session) };
   }
 
   close(session: HubSession): Promise<void> {
     if (this.active.get(session.hubId) !== session) return Promise.resolve();
-    const worker = session.native.worker;
     session.closing ??= (async () => {
+      if (session.reconfiguring) await session.reconfiguring.catch(() => {});
+      if (this.active.get(session.hubId) !== session) return;
+      const worker = session.native.worker;
       if (!worker?.stopping) {
         try {
           await session.adapter.close(session.native);

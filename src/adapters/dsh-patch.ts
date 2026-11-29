@@ -1,6 +1,18 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
+
+// Call only after winning the runtime directory's exclusive daemon listener.
+export function removeOrphanedDshPatches(runtime: string): void {
+  for (const entry of readdirSync(runtime, { withFileTypes: true })) {
+    if (!entry.isFile() || !/^dsh-acp-[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}\.yml$/i.test(entry.name)) continue;
+    try {
+      rmSync(path.join(runtime, entry.name), { force: true });
+    } catch {
+      console.error('Could not remove an orphaned DSH patch');
+    }
+  }
+}
 
 export function desktopPatch(home: string, writable: boolean, workspace: string): string {
   const document: unknown = parse(readFileSync(path.join(home, 'profiles', 'desktop', 'cordis.patch.yml'), 'utf8'));

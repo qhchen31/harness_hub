@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { CodexAdapter } from '../adapters/codex.js';
 import { AgyAcpAdapter } from '../adapters/agy.js';
 import { DshAcpAdapter } from '../adapters/dsh.js';
+import { removeOrphanedDshPatches } from '../adapters/dsh-patch.js';
 import type { ApprovalDecision, Permission } from '../adapters/harness-adapter.js';
 import type { NativePipeConnection } from '../platform/windows.js';
 import { listenExclusive, restrictRuntimeDirectory } from '../platform/windows.js';
@@ -123,11 +124,11 @@ async function route(owner: Owner, method: string, p: Record<string, unknown>): 
       const chars = quantity(p.max_chars, 8000, 'max_chars', 500_000);
       const targets = ids(p.session_ids, 'session_ids').map((id) => sessions.get(id, owner));
       const taskIds = tasks.start(targets, text(p.prompt, 'prompt'));
-      const output = await tasks.wait(taskIds, p.mode === 'async' ? 0 : budget, chars);
+      const output = await tasks.wait(owner, taskIds, p.mode === 'async' ? 0 : budget, chars);
       return output.length === 1 ? output[0] : { tasks: output };
     }
     case 'hub_wait':
-      return { tasks: await tasks.wait(ids(p.task_ids, 'task_ids'), quantity(p.timeout_sec, 30, 'timeout_sec', 300) * 1000, quantity(p.max_chars, 8000, 'max_chars', 500_000)) };
+      return { tasks: await tasks.wait(owner, ids(p.task_ids, 'task_ids'), quantity(p.timeout_sec, 30, 'timeout_sec', 300) * 1000, quantity(p.max_chars, 8000, 'max_chars', 500_000)) };
     case 'hub_policy_and_approve':
       if (p.action === 'approve') {
         if (p.session_id !== undefined || p.permission !== undefined || p.model !== undefined) return invalid('Approval fields and policy fields are mutually exclusive');
@@ -163,7 +164,7 @@ async function call(owner: Owner, method: string, raw: unknown): Promise<unknown
     const argumentsObject = (raw ?? {}) as Record<string, unknown>;
     if (method === 'hub_send' || method === 'hub_open_session') {
       const { request_id, ...payload } = argumentsObject;
-      return await database.once(method, optionalText(request_id, 'request_id'), { caller: owner.caller, nativeId: owner.nativeId, payload }, () => route(owner, method, payload));
+      return await database.once(method, optionalText(request_id, 'request_id'), { owner: owner.id, nativeId: owner.nativeId, payload }, () => route(owner, method, payload));
     }
     return await route(owner, method, argumentsObject);
   } catch (error) {
@@ -223,6 +224,7 @@ const tick = listener ? setInterval(() => {
 
 if (listener) {
   try {
+    removeOrphanedDshPatches(directory);
     const maximum = config.max_permission === 'manual-approval' ? 'manual-approval' : 'allow-all';
     if (config.max_permission !== undefined && config.max_permission !== maximum) throw new Error('Invalid max_permission');
     database = new HubStore(path.join(directory, 'hub.db'));

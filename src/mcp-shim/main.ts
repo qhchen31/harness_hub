@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -21,7 +22,7 @@ function hostCaller(caller: string | undefined): Caller {
 
 const nested = process.env.MHH_WORKER === '1';
 const directory = nested ? undefined : runtimeDirectory(values.runtime);
-const owner = nested ? undefined : { caller: hostCaller(values.caller), nativeId: values['caller-native-id'] };
+const owner = nested ? undefined : { caller: hostCaller(values.caller), nativeId: values['caller-native-id'], shimId: randomUUID() };
 const connect = () => connectMode1(directory!, owner!);
 let control: ControlClient | 'nested' = nested ? 'nested' : await connect();
 let connecting: Promise<typeof control> | undefined;

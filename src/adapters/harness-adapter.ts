@@ -32,6 +32,7 @@ export interface NativeHistory {
   model?: string;
   title?: string;
   active: boolean;
+  occupancyUnknown?: true;
 }
 
 export type ApprovalDecision = 'allow_once' | 'allow_session' | 'deny';

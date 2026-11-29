@@ -24,7 +24,7 @@ export abstract class GenericAcpAdapter implements HarnessAdapter {
 
   protected abstract launch(writable: boolean): WindowsWorker;
   protected abstract writableSlot(permission: Permission): boolean;
-  protected abstract occupied(item: History): boolean;
+  protected abstract occupied(item: History): boolean | 'unknown';
   protected abstract policy(slot: Slot, id: string, options: ConfigOption[], permission: Permission): Promise<void>;
   protected readonly resumeMethod: 'session/resume' | 'session/load' = 'session/resume';
 
@@ -61,9 +61,11 @@ export abstract class GenericAcpAdapter implements HarnessAdapter {
       );
       for (const item of page.sessions) {
         if (filter.nativeId && item.sessionId.toLowerCase() !== filter.nativeId.toLowerCase()) continue;
+        const occupancy = this.sessions.has(item.sessionId) || this.occupied(item);
         matches.push({
           nativeId: item.sessionId, cwd: item.cwd, title: item.title,
-          active: this.sessions.has(item.sessionId) || this.occupied(item),
+          active: occupancy !== false,
+          occupancyUnknown: occupancy === 'unknown' ? true : undefined,
         });
         if (matches.length === filter.limit) return matches;
       }
@@ -112,8 +114,24 @@ export abstract class GenericAcpAdapter implements HarnessAdapter {
       }
       return;
     }
-    await this.policy(current.slot, id, current.options, config.permission);
+    const previousModel = session.model ?? current.options.find((option) => option.id === 'model')?.currentValue;
     await this.select(current.slot, id, current.options, ['model'], config.model);
+    if (session.permission !== config.permission) {
+      try {
+        await this.policy(current.slot, id, current.options, config.permission);
+      } catch (error) {
+        try {
+          await this.policy(current.slot, id, current.options, session.permission);
+          if (config.model) {
+            if (!previousModel) throw new Error('Previous ACP model is unknown');
+            await this.select(current.slot, id, current.options, ['model'], previousModel);
+          }
+        } catch {
+          await current.slot.worker.stop();
+        }
+        throw error;
+      }
+    }
     session.permission = config.permission;
     if (config.model) session.model = config.model;
   }
