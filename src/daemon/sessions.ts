@@ -73,7 +73,7 @@ export class Sessions {
 
   get(hubId: string, owner: Owner): HubSession {
     const session = this.active.get(hubId);
-    if (!session || session.owner !== owner || session.closing) {
+    if (!session || session.owner !== owner || session.closing || session.native.worker?.stopping) {
       throw new HubError('SESSION_BUSY', 'Session is unavailable to this shim', 'Open or resume the native session');
     }
     return session;
@@ -122,6 +122,10 @@ export class Sessions {
       }
       acquired = key;
       this.leases.add(key);
+      if (native.worker?.stopping) {
+        await native.worker.stop();
+        throw new HubError('WORKER_LOST', 'Session worker exited while opening the session', 'Open the session again');
+      }
       if (owner.disconnected) throw new HubError('SESSION_BUSY', 'The initiating shim disconnected', 'Reconnect and resume the session');
       const hubId = randomUUID();
       this.store.saveSession({ hubId, harness, store, nativeId: native.nativeId, alias: options.alias });
@@ -132,11 +136,17 @@ export class Sessions {
         capabilities: adapter.capabilities, warnings: this.writeWarnings(this.active.get(hubId)!),
       };
     } finally {
-      if (!adopted) {
-        if (native && acquired === this.key(harness, store, native.nativeId)) await adapter.close(native).catch(() => {});
-        if (acquired) this.leases.delete(acquired);
+      try {
+        if (!adopted) {
+          if (native && acquired === this.key(harness, store, native.nativeId)) {
+            if (!native.worker?.stopping) await adapter.close(native).catch(() => {});
+            if (native.worker?.stopping) await native.worker.stop();
+          }
+          if (acquired) this.leases.delete(acquired);
+        }
+      } finally {
+        if (aliasKey) this.creatingAliases.delete(aliasKey);
       }
-      if (aliasKey) this.creatingAliases.delete(aliasKey);
     }
   }
 
@@ -161,14 +171,35 @@ export class Sessions {
   }
 
   close(session: HubSession): Promise<void> {
-    session.closing ??= session.adapter.close(session.native).then(() => {
-      this.active.delete(session.hubId);
-      this.leases.delete(session.key);
-    }).catch((error: unknown) => {
+    if (this.active.get(session.hubId) !== session) return Promise.resolve();
+    const worker = session.native.worker;
+    session.closing ??= (async () => {
+      if (!worker?.stopping) {
+        try {
+          await session.adapter.close(session.native);
+        } catch (error) {
+          if (!worker?.stopping) throw error;
+        }
+      }
+      if (worker?.stopping) await worker.stop();
+      this.forget(session);
+    })().catch((error: unknown) => {
       session.closing = undefined;
       throw error;
     });
     return session.closing;
+  }
+
+  forgetWorker(worker: NonNullable<NativeSession['worker']>): void {
+    for (const session of this.active.values()) {
+      if (session.native.worker === worker) this.forget(session);
+    }
+  }
+
+  private forget(session: HubSession): void {
+    if (this.active.get(session.hubId) !== session) return;
+    this.active.delete(session.hubId);
+    this.leases.delete(session.key);
   }
 
   private checkPermission(permission: Permission): void {

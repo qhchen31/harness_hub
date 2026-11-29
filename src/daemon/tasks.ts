@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import type { ApprovalDecision } from '../adapters/harness-adapter.js';
+import type { ApprovalDecision, NativeSession } from '../adapters/harness-adapter.js';
 import type { Owner } from './control.js';
 import { errorResult, HubError, invalid } from './errors.js';
 import type { HubSession } from './sessions.js';
@@ -16,7 +16,8 @@ type Approval = {
   id: string; summary: string; expires: number; timer: NodeJS.Timeout; answer(decision: ApprovalDecision): void;
 };
 type Task = {
-  session: HubSession; snapshot: Snapshot; abort: AbortController; done: Promise<void>;
+  session: HubSession; snapshot: Snapshot; abort: AbortController; done: Promise<void>; complete(): void;
+  prompt: string; started: number; deadline?: NodeJS.Timeout; worker?: NativeSession['worker']; lost?: HubError;
   approval?: Approval; cancelling?: Promise<void>;
 };
 
@@ -33,8 +34,10 @@ export class Tasks {
   constructor(
     private readonly store: HubStore,
     private readonly release: (session: HubSession) => Promise<void>,
+    private readonly releaseWorker: (worker: NonNullable<NativeSession['worker']>) => void,
     private readonly ttlMs = 600_000,
     private readonly deadlineMs = 900_000,
+    private readonly drainMs = 5_000,
   ) {}
 
   get active(): boolean {
@@ -51,11 +54,15 @@ export class Tasks {
     }
     return sessions.map((session) => {
       const snapshot: Snapshot = { task_id: randomUUID(), hub_session_id: session.hubId, status: 'queued' };
-      const task: Task = { session, snapshot, abort: new AbortController(), done: Promise.resolve() };
+      const { promise: done, resolve: complete } = Promise.withResolvers<void>();
+      const task: Task = {
+        session, snapshot, abort: new AbortController(), done, complete, prompt, started: Date.now(),
+        worker: session.native.worker,
+      };
       this.running.set(snapshot.task_id, task);
       this.bySession.set(session.hubId, task);
       this.change(task, 'queued');
-      task.done = this.run(task, prompt);
+      void this.run(task);
       return snapshot.task_id;
     });
   }
@@ -106,31 +113,42 @@ export class Tasks {
     await this.release(session);
   }
 
-  private async run(task: Task, prompt: string): Promise<void> {
-    const { session, snapshot } = task;
-    const started = Date.now();
-    const deadline = setTimeout(() => void this.cancelTask(task, true).catch(() => {}), this.deadlineMs);
+  private async run(task: Task): Promise<void> {
+    const { session } = task;
+    task.deadline = setTimeout(() => void this.cancelTask(task, true).catch(() => {}), this.deadlineMs);
     let text = '';
+    let failure: ReturnType<typeof errorResult> | undefined;
     try {
       this.change(task, 'running');
-      const turn = session.adapter.startTurn(session.native, prompt, {
+      const turn = session.adapter.startTurn(session.native, task.prompt, {
         signal: task.abort.signal, requestApproval: (summary) => this.requestApproval(task, summary),
       });
       for await (const chunk of session.adapter.streamEvents(turn)) text += chunk;
-      this.change(task, task.abort.signal.aborted ? 'cancelled' : 'completed', { text });
     } catch (error) {
-      this.change(task, task.abort.signal.aborted ? 'cancelled' : 'failed', { ...errorResult(error), text });
-    } finally {
-      clearTimeout(deadline);
-      this.settle(task, 'deny');
+      if (!task.abort.signal.aborted) failure = errorResult(error);
+    }
+    if (task.lost) return; // The worker-stop path owns terminal settlement and lease release.
+    const status = task.abort.signal.aborted ? 'cancelled' : failure ? 'failed' : 'completed';
+    this.finish(task, status, { ...failure, text });
+  }
+
+  private finish(task: Task, status: Status, extra?: Partial<Snapshot>): void {
+    if (terminal(task.snapshot.status)) return;
+    const { session, snapshot } = task;
+    clearTimeout(task.deadline);
+    this.settle(task, 'deny');
+    try {
+      this.change(task, status, extra);
       this.store.recordConversation({
         taskId: snapshot.task_id, hubId: session.hubId, callerHarness: session.owner.caller,
         harness: session.harness, model: session.native.model,
-        nativeId: session.native.nativeId, cwd: session.native.cwd, prompt, reply: text,
-        status: snapshot.status, started, elapsed: Date.now() - started,
+        nativeId: session.native.nativeId, cwd: session.native.cwd, prompt: task.prompt, reply: snapshot.text ?? '',
+        status, started: task.started, elapsed: Date.now() - task.started,
       });
+    } finally {
       this.bySession.delete(session.hubId);
       this.running.delete(snapshot.task_id);
+      task.complete();
     }
   }
 
@@ -161,19 +179,50 @@ export class Tasks {
     answer(decision);
   }
 
-  private cancelTask(task: Task, close: boolean): Promise<void> {
-    task.cancelling ??= this.cancelOnce(task, close);
-    return task.cancelling;
+  private async cancelTask(task: Task, close: boolean): Promise<void> {
+    task.cancelling ??= this.cancelOnce(task);
+    await task.cancelling;
+    if (close) await this.release(task.session);
   }
 
-  private async cancelOnce(task: Task, close: boolean): Promise<void> {
+  private async cancelOnce(task: Task): Promise<void> {
     if (terminal(task.snapshot.status)) return;
+    if (task.lost) return task.done;
     this.settle(task, 'deny');
     this.change(task, 'cancelling');
     task.abort.abort();
-    await task.session.adapter.cancel(task.session.native);
-    await task.done;
-    if (close) await this.release(task.session);
+    void Promise.resolve().then(() => task.session.adapter.cancel(task.session.native)).catch(() => {});
+    let timer: NodeJS.Timeout | undefined;
+    const drained = await Promise.race([
+      task.done.then(() => true),
+      new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), this.drainMs); }),
+    ]);
+    clearTimeout(timer);
+    if (drained || terminal(task.snapshot.status)) return;
+
+    const worker = task.worker;
+    const lost = new HubError('WORKER_LOST', 'Worker did not drain after cancellation', 'Resume the native session before sending another turn');
+    if (!worker) throw lost;
+    if (task.lost) return task.done;
+    const affected = [...this.running.values()].filter((item) => item.worker === worker)
+      .map((item) => ({ item, cancelled: item.snapshot.status === 'cancelling' }));
+    for (const { item } of affected) {
+      item.lost = lost;
+      this.settle(item, 'deny');
+      this.change(item, 'cancelling');
+      item.abort.abort();
+    }
+    try {
+      await worker.stop();
+    } catch {
+      const unknown = new HubError('OUTCOME_UNKNOWN', 'Worker exit could not be confirmed', 'Inspect native history before retrying');
+      for (const { item } of affected) this.finish(item, 'failed', errorResult(unknown));
+      throw unknown;
+    }
+    this.releaseWorker(worker);
+    for (const { item, cancelled } of affected) {
+      this.finish(item, cancelled ? 'cancelled' : 'failed', errorResult(lost));
+    }
   }
 
   private change(task: Task, status: Status, extra?: Partial<Snapshot>): void {

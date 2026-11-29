@@ -68,7 +68,7 @@ M0 用 `npm.cmd install --save-exact` 冻结运行依赖，用 `npm.cmd install 
 
 | Adapter | 实施与验收要点 |
 | --- | --- |
-| Codex | 优先直连 WindowsApps **0.171.0** 的 `codex app-server`，用同一可执行文件 `generate-ts`。从 `~/.codex/config.toml` 的 `[mcp_servers.*]` 生成 `-c mcp_servers.<name>.enabled=false` 覆盖，不改原文件。单进程多 thread，使用原生沙箱，`readOnlyStrength=enforced`。 |
+| Codex | 直连 WindowsApps **0.171.x** 的 `codex app-server`，协议类型基线为 **0.171.0**。默认查询当前用户的 Store 包注册信息，再检查 `PATH` 和可枚举的 WindowsApps 安装目录。可用 `MHH_CODEX_EXE` 或 `config.json` 的 `codex_exe` 指定绝对路径，环境变量优先。切换协议次版本前重新生成类型并做真实冒烟。从 `~/.codex/config.toml` 的 `[mcp_servers.*]` 生成 `-c mcp_servers.<name>.enabled=false` 覆盖。单进程多 thread，`readOnlyStrength=enforced`。 |
 | AGY | `agy acp --sandbox --process-per-session`，保留全局登录与历史。以 `mode: plan`、权限默认拒绝和 Job 内核拦截守边界；按实际能力给出 `best-effort` 或经验证的 `enforced`。 |
 | DSH | `dsh --profile acp --patch <临时文件>`，仅提取 `~/.dsh/profiles/desktop/cordis.patch.yml` 的 `llm-pi-ai`，不可读写凭据文件。默认 `DSH_PERMISSION_MODE=read-only` 由原生沙箱硬阻断，标注 `enforced`；确认提权后才懒启动 `workspace-write` 槽，并配置已核验的 `@deepseek-ai/dsh-user-approval` 写审批。本机安装包的审批插件 ID 为 `approval`（`policy: ask`）。默认可写时内置 `write` 不申请审批，故临时补丁同时将可写槽的初始沙箱设为只读，仅允许经验证的逐次 `workspace-write` 批准。两槽各单进程多路复用，槽间迁移通过原生 `session/resume`，保留同一独占租约且旧槽先停止派单。 |
 
@@ -171,4 +171,11 @@ M0 用 `npm.cmd install --save-exact` 冻结运行依赖，用 `npm.cmd install 
 
 ### 日常接入
 
-编译后将主控的 MCP stdio 入口指向 `node`，参数为 `dist/src/mcp-shim/main.js` 的绝对路径和 `--caller <agy|dsh|codex>`。可在 `~/.multi-harness-hub/config.json` 的 `allowed_roots` 填入已授权的绝对工作目录。主控已连入运行中的 Daemon 时，在仓库根执行 `npm.cmd run web:token` 获取本代的 URL 和 5 分钟一次性码，在面板登录表单中使用。
+编译后将主控的 MCP stdio 入口指向 `node`，参数为 `dist/src/mcp-shim/main.js` 的绝对路径和 `--caller <agy|dsh|codex>`。可在 `~/.multi-harness-hub/config.json` 的 `allowed_roots` 填入已授权的绝对工作目录。主控已连入运行中的 Daemon 时，在仓库根执行 `npm.cmd run web:token`，或从任意工作目录调用仓库的 `web-token.cmd`。命令输出本代的 URL 和 5 分钟一次性码，在面板登录表单中使用。
+
+### 交叉审阅复验
+
+- P1-1 已复现宿主 `PATH` 依赖。在移除 WindowsApps Codex 目录与 `MHH_CODEX_EXE` 后，真实只读 Codex 切片返回 `PONG`。协议兼容范围限定在 `0.171.x`。
+- P1-2 已验证同一个 MCP shim 在 Daemon 强杀后重新接入下一代。重连建立新控制会话，提权归零。在途写操作丢失确认时返回 `OUTCOME_UNKNOWN`，由调用方先核对历史或任务快照。
+- P1-3 在协议取消后最多等待 5 秒。超时终止受影响的 Worker Job，确认退出后释放其租约。同 Job 的其他在途任务收到 `WORKER_LOST`。独立权限槽继续工作。
+- Phase 1 与 Web 确定性用例分别通过 9 项和 3 项，Phase 2 HTTP 冒烟通过。`web-token.cmd` 已从仓库外目录实测取码并完成同源登录。

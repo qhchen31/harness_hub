@@ -23,6 +23,7 @@ export interface NativeSession {
   model?: string;
   effort?: string;
   permission: Permission;
+  worker?: { readonly stopping: boolean; stop(): Promise<void> };
 }
 
 export interface NativeHistory {

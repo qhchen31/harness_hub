@@ -25,7 +25,7 @@ test('approval returns all snapshots early, expires once, and disconnect denies 
   const tasks = new Tasks(store, async (session) => {
     session.native.permission = 'read-only';
     releases.push(session.hubId);
-  }, 120, 4_000);
+  }, () => assert.fail('Cooperative cancellation must not stop any Job'), 120, 4_000);
   const owner: Owner = { caller: 'agy' };
   const session = (id: string, permission: NativeSession['permission'], sessionOwner = owner): HubSession => ({
     hubId: id, owner: sessionOwner, harness: 'dsh', adapter, key: id,
@@ -53,6 +53,63 @@ test('approval returns all snapshots early, expires once, and disconnect denies 
     assert.deepEqual(cancellations, ['ttl', 'disconnect']);
     assert.deepEqual(releases, ['ttl', 'disconnect']);
     assert.equal(disconnected.native.permission, 'read-only');
+  } finally {
+    store.db.close();
+  }
+});
+
+test('a stuck cancellation tears down only its worker and releases leases after confirmed exit', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const store = new HubStore(':memory:');
+  const owner: Owner = { caller: 'agy' };
+  const stopped = Promise.withResolvers<void>();
+  const nativeTurn = Promise.withResolvers<string>();
+  let stops = 0;
+  let released = 0;
+  let stopConfirmed = false;
+  const worker = {
+    get stopping() { return stops > 0; },
+    async stop() {
+      stops++;
+      await stopped.promise;
+      stopConfirmed = true;
+    },
+  };
+  const unaffected = { stopping: false, stop: async () => assert.fail('Unrelated slot was stopped') };
+  const adapter = adapterFixture({
+    startTurn: (_session) => nativeTurn.promise,
+    cancel: () => new Promise<void>(() => {}),
+  });
+  const session = (id: string, domain: NativeSession['worker']): HubSession => ({
+    hubId: id, owner, harness: 'dsh', adapter, key: id,
+    native: { nativeId: id, cwd: '.', permission: 'read-only', worker: domain },
+  });
+  const tasks = new Tasks(store, async () => {}, (exitedWorker) => {
+    assert.equal(exitedWorker, worker);
+    assert.equal(stopConfirmed, true);
+    released++;
+  }, 600_000, 900_000, 5_000);
+  try {
+    const ids = tasks.start([session('target', worker), session('sibling', worker), session('other', unaffected)], 'test');
+    const cancelling = tasks.cancel(owner, ids[0]);
+    t.mock.timers.tick(4_999);
+    await nextTurn();
+    assert.equal(stops, 0);
+    t.mock.timers.tick(1);
+    await nextTurn();
+    assert.equal(stops, 1);
+    assert.equal(released, 0);
+    assert.equal(tasks.busy('target'), true);
+    stopped.resolve();
+    await cancelling;
+    const snapshots = await tasks.wait(ids, 0, 20);
+    assert.deepEqual(snapshots.map(({ status }) => status), ['cancelled', 'failed', 'running']);
+    assert.equal(snapshots[1].error?.code, 'WORKER_LOST');
+    assert.equal(released, 1);
+    nativeTurn.resolve('late');
+    await nextTurn();
+    assert.equal((await tasks.wait([ids[0]], 0, 20))[0].status, 'cancelled');
+    assert.equal(store.conversations(10).length, 3);
   } finally {
     store.db.close();
   }

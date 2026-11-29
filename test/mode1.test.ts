@@ -7,6 +7,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ControlClient } from '../src/daemon/control.js';
 import { endpointFor, Lifecycle, readDiscovery, runtimeDirectory } from '../src/daemon/lifecycle.js';
 
@@ -17,6 +19,11 @@ test('two independent Daemons race for one instance, reject a stale generation a
   const children = [0, 1].map(() => spawn(process.execPath, [daemon, '--runtime', directory], {
     detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'],
   }));
+  const shimPath = fileURLToPath(new URL('../src/mcp-shim/main.js', import.meta.url));
+  const transport = new StdioClientTransport({
+    command: process.execPath, args: [shimPath, '--runtime', directory, '--caller', 'agy'], stderr: 'inherit',
+  });
+  const host = new Client({ name: 'reconnection-fixture', version: '1' });
   const waitForDiscovery = async (previous?: string) => {
     for (let attempt = 0; attempt < 100; attempt++) {
       const info = readDiscovery(directory, endpoint);
@@ -39,20 +46,41 @@ test('two independent Daemons race for one instance, reject a stale generation a
     const secondShim = await ControlClient.connect(first, { caller: 'codex' });
     assert.ok(secondShim instanceof ControlClient);
     secondShim.close();
+    await host.connect(transport);
+    const shimPid = transport.pid;
+    const probe = async () => {
+      const result = await host.callTool({ name: 'hub_list_sessions', arguments: { harness: 'invalid' } });
+      assert.ok('content' in result && Array.isArray(result.content));
+      const message = result.content.find((part) => part.type === 'text');
+      assert.ok(message);
+      return JSON.parse(message.text).error.code;
+    };
+    assert.equal(await probe(), 'INVALID_REQUEST');
     winner.kill();
     await once(winner, 'exit');
-    const successor = spawn(process.execPath, [daemon, '--runtime', directory], { stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true });
-    children.push(successor);
+    const code = await probe();
+    assert.equal(code === 'WORKER_LOST' ? await probe() : code, 'INVALID_REQUEST');
+    assert.equal(transport.pid, shimPid);
     const second = await waitForDiscovery(first.generation);
     const reconnected = await ControlClient.connect(second, { caller: 'agy' });
     assert.ok(reconnected instanceof ControlClient);
     reconnected.close();
   } finally {
+    await host.close();
     await Promise.all(children.filter((child) => child.exitCode === null && child.signalCode === null).map(async (child) => {
       const ended = once(child, 'exit');
       child.kill();
       await ended;
     }));
+    const successor = readDiscovery(directory, endpoint);
+    if (successor && !children.some((child) => child.pid === successor.pid)) {
+      try {
+        process.kill(successor.pid);
+        await delay(200);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+      }
+    }
     rmSync(directory, { recursive: true, force: true });
   }
 });

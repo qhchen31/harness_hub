@@ -98,6 +98,10 @@ export class WindowsWorker {
     return waitObject(this.processHandle, 0) === 0;
   }
 
+  get stopping(): boolean {
+    return this.stopped !== undefined;
+  }
+
   stop(): Promise<void> {
     this.stopped ??= this.stopOnce();
     return this.stopped;

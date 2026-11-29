@@ -2,7 +2,8 @@ import { parseArgs } from 'node:util';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { connectMode1, type ControlClient } from '../daemon/control.js';
+import { connectMode1, type Caller, type ControlClient } from '../daemon/control.js';
+import { errorResult, HubError } from '../daemon/errors.js';
 import { runtimeDirectory } from '../daemon/lifecycle.js';
 import { tools } from './tools.js';
 
@@ -13,22 +14,59 @@ const { values } = parseArgs({
     'caller-native-id': { type: 'string' },
   },
 });
-const caller = values.caller;
-let control: ControlClient | 'nested' = 'nested';
-if (process.env.MHH_WORKER !== '1') {
+function hostCaller(caller: string | undefined): Caller {
   if (caller !== 'agy' && caller !== 'dsh' && caller !== 'codex') throw new Error('Use --caller agy, dsh, or codex');
-  control = await connectMode1(runtimeDirectory(values.runtime), { caller, nativeId: values['caller-native-id'] });
+  return caller;
+}
+
+const nested = process.env.MHH_WORKER === '1';
+const directory = nested ? undefined : runtimeDirectory(values.runtime);
+const owner = nested ? undefined : { caller: hostCaller(values.caller), nativeId: values['caller-native-id'] };
+const connect = () => connectMode1(directory!, owner!);
+let control: ControlClient | 'nested' = nested ? 'nested' : await connect();
+let connecting: Promise<typeof control> | undefined;
+let closed = false;
+
+async function currentControl(): Promise<typeof control> {
+  if (control === 'nested' || control.active) return control;
+  connecting ??= connect().then((peer) => {
+    if (closed && peer !== 'nested') peer.close();
+    control = peer;
+    return peer;
+  }).finally(() => {
+    connecting = undefined;
+  });
+  return connecting;
+}
+
+async function forward(method: string, args: unknown): Promise<unknown> {
+  let peer: typeof control;
+  try {
+    peer = await currentControl();
+  } catch {
+    return errorResult(new HubError('WORKER_LOST', 'Control channel is unavailable', 'Retry after the Hub Daemon is ready', true));
+  }
+  if (peer === 'nested') {
+    return errorResult(new HubError('POLICY_UNENFORCEABLE', 'Nested worker', 'Use the native subagent'));
+  }
+  try {
+    return await peer.call(method, args);
+  } catch {
+    if (method === 'hub_list_harnesses' || method === 'hub_list_sessions' || method === 'hub_wait') {
+      return errorResult(new HubError('WORKER_LOST', 'Control channel disconnected', 'Call again to reconnect', true));
+    }
+    return errorResult(new HubError('OUTCOME_UNKNOWN', 'Control channel disconnected before the result arrived', 'Inspect native history or the task snapshot before retrying'));
+  }
 }
 
 const server = new Server({ name: 'MultiHarnessHub', version: '0.1.0' }, { capabilities: { tools: {} } });
 server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: control === 'nested' ? [] : tools }));
 server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
-  const result = control === 'nested'
-    ? { error: { code: 'POLICY_UNENFORCEABLE', message: 'Nested worker', retryable: false, next_action: 'Use the native subagent' } }
-    : await control.call(params.name, params.arguments);
+  const result = await forward(params.name, params.arguments);
   return { content: [{ type: 'text', text: JSON.stringify(result) }] };
 });
 server.onclose = () => {
+  closed = true;
   if (control !== 'nested') control.close();
 };
 await server.connect(new StdioServerTransport());

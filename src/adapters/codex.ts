@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -14,18 +14,59 @@ type Rpc = { id?: number | string; result?: unknown; method?: string; params?: u
 type PendingRpc = { resolve(result: unknown): void; reject(error: Error): void };
 type ActiveTurn = PendingRpc & { text: string; finalText?: string; turnId?: string; context: TurnContext };
 
-export function locateCodex(): string {
-  const pathEntries = (process.env.Path ?? process.env.PATH ?? '').split(path.delimiter);
-  const executable = process.env.MHH_CODEX_EXE ?? pathEntries
-    .filter((entry) => /[\\/]WindowsApps[\\/]OpenAI\.Codex_[^\\/]+[\\/]app[\\/]resources$/i.test(entry))
-    .map((entry) => path.join(entry, 'codex.exe'))
-    .find(existsSync);
-  if (!executable || !/[\\/]WindowsApps[\\/]OpenAI\.Codex_[^\\/]+[\\/]app[\\/]resources[\\/]codex\.exe$/i.test(executable)) {
-    throw new Error('WindowsApps Codex executable is unavailable');
+const storePublisher = '2p2nqsd0c76g0';
+const desktopExe = /[\\/]WindowsApps[\\/]OpenAI\.Codex_[^\\/]+__2p2nqsd0c76g0[\\/]app[\\/]resources[\\/]codex\.exe$/i;
+
+function registeredCodex(): string[] {
+  const powershell = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const command = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-AppxPackage -Name OpenAI.Codex -ErrorAction Stop | Where-Object PublisherId -eq '${storePublisher}' | Sort-Object Version -Descending | Select-Object -ExpandProperty InstallLocation`;
+  try {
+    const locations = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', command], {
+      encoding: 'utf8', windowsHide: true, timeout: 4_000, stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim().split(/\r?\n/).filter(Boolean);
+    return locations.map((location) => path.join(location, 'app', 'resources', 'codex.exe'));
+  } catch {
+    return [];
   }
-  const version = execFileSync(executable, ['--version'], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  if (!/^codex-cli 0\.171\.0(?:[-+][\w.-]+)?$/.test(version)) throw new Error('Expected the Codex 0.171.0 protocol line');
-  return executable;
+}
+
+function scannedCodex(): string[] {
+  const root = path.join(process.env.ProgramW6432 ?? process.env.ProgramFiles ?? 'C:\\Program Files', 'WindowsApps');
+  try {
+    const packages = readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.startsWith('OpenAI.Codex_')
+        && entry.name.endsWith(`__${storePublisher}`));
+    return packages.sort((a, b) => b.name.localeCompare(a.name, 'en', { numeric: true }))
+      .map((entry) => path.join(root, entry.name, 'app', 'resources', 'codex.exe'));
+  } catch {
+    return [];
+  }
+}
+
+function compatibleCodex(executable: string): boolean {
+  if (!path.isAbsolute(executable) || !desktopExe.test(executable) || !existsSync(executable)) return false;
+  try {
+    const version = execFileSync(executable, ['--version'], {
+      encoding: 'utf8', windowsHide: true, timeout: 4_000, stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    return /^codex-cli 0\.171\.\d+(?:[-+][\w.+-]+)?$/.test(version);
+  } catch {
+    return false;
+  }
+}
+
+export function locateCodex(configured?: string): string {
+  const override = process.env.MHH_CODEX_EXE ?? configured;
+  if (override !== undefined) {
+    if (compatibleCodex(override)) return override;
+    throw new Error('Configured Codex executable is unavailable or outside the supported 0.171.x protocol line');
+  }
+  const pathEntries = (process.env.Path ?? process.env.PATH ?? '').split(path.delimiter);
+  const discovered = registeredCodex().find(compatibleCodex)
+    ?? pathEntries.map((entry) => path.join(entry, 'codex.exe')).find(compatibleCodex)
+    ?? scannedCodex().find(compatibleCodex);
+  if (discovered) return discovered;
+  throw new Error('No compatible WindowsApps Codex executable found (expected protocol line 0.171.x)');
 }
 
 export function mcpOverrides(): string[] {
@@ -52,10 +93,10 @@ export class CodexAdapter implements HarnessAdapter {
   private readonly pending = new Map<number, PendingRpc>();
   private readonly turns = new Map<string, ActiveTurn>();
 
-  constructor(private readonly jobs: WindowsJobs) {}
+  constructor(private readonly jobs: WindowsJobs, private readonly executable?: string) {}
 
   get online(): boolean {
-    return Boolean(this.worker && !this.worker.exited);
+    return Boolean(this.worker && !this.worker.stopping && !this.worker.exited);
   }
 
   recoveryCommand(nativeId: string, cwd: string): string {
@@ -71,6 +112,7 @@ export class CodexAdapter implements HarnessAdapter {
 
   async open(options: OpenSession): Promise<NativeSession> {
     await this.ensureStarted();
+    const worker = this.worker!;
     const policy = options.permission === 'manual-approval' ? 'on-request' : 'never';
     const params: ThreadStartParams = {
       cwd: options.cwd, model: options.model ?? null,
@@ -78,7 +120,7 @@ export class CodexAdapter implements HarnessAdapter {
     };
     const response = await this.request<{ thread: { id: string }; model: string }>(options.nativeId ? 'thread/resume' : 'thread/start',
       options.nativeId ? { ...params, threadId: options.nativeId } : params);
-    return { nativeId: response.thread.id, cwd: options.cwd, model: response.model, effort: options.effort, permission: options.permission };
+    return { nativeId: response.thread.id, cwd: options.cwd, model: response.model, effort: options.effort, permission: options.permission, worker };
   }
 
   async listSessions({ nativeId, cwd, limit }: { nativeId?: string; cwd?: string; limit: number }): Promise<NativeHistory[]> {
@@ -98,11 +140,12 @@ export class CodexAdapter implements HarnessAdapter {
   }
 
   async close(session: NativeSession): Promise<void> {
-    if (!this.worker) return;
+    if (!this.worker || this.worker !== session.worker || this.worker.stopping) return;
     await this.request('thread/unsubscribe', { threadId: session.nativeId });
   }
 
   async cancel(session: NativeSession): Promise<void> {
+    if (!this.worker || this.worker !== session.worker || this.worker.stopping) return;
     const id = session.nativeId;
     const turn = this.turns.get(id);
     if (!turn?.turnId) return;
@@ -110,8 +153,8 @@ export class CodexAdapter implements HarnessAdapter {
   }
 
   async startTurn(session: NativeSession, prompt: string, context: TurnContext): Promise<string> {
-    await this.ensureStarted();
     context.signal.throwIfAborted();
+    if (!this.worker || this.worker !== session.worker || this.worker.stopping) throw new Error('Codex session worker is unavailable');
     const id = session.nativeId;
     if (this.turns.has(id)) throw new Error('Codex thread is active');
     const effort = session.effort ?? 'low';
@@ -136,29 +179,38 @@ export class CodexAdapter implements HarnessAdapter {
     });
   }
 
-  private ensureStarted(): Promise<void> {
-    this.starting ??= this.initialize().catch((error) => {
-      this.starting = undefined;
-      throw error;
-    });
+  private async ensureStarted(): Promise<void> {
+    const worker = this.worker;
+    if (worker?.stopping) {
+      await worker.stop();
+      this.workerLost(worker);
+    }
+    if (!this.starting) {
+      const starting = this.initialize().catch((error) => {
+        if (this.starting === starting) this.starting = undefined;
+        throw error;
+      });
+      this.starting = starting;
+    }
     return this.starting;
   }
 
   private async initialize(): Promise<void> {
-    const executable = locateCodex();
+    const executable = locateCodex(this.executable);
     const worker = this.jobs.spawn(executable, ['app-server', ...mcpOverrides()]);
     this.worker = worker;
     const input = createInterface({ input: worker.stdout, crlfDelay: Infinity });
     input.on('line', (line) => {
+      if (this.worker !== worker || worker.stopping) return;
       try {
-        this.receive(JSON.parse(line) as Rpc);
+        this.receive(JSON.parse(line) as Rpc, worker);
       } catch {
-        this.workerLost();
+        this.workerLost(worker);
       }
     });
     input.once('close', () => {
       if (this.worker !== worker) return;
-      this.workerLost();
+      this.workerLost(worker);
     });
     const params: InitializeParams = {
       clientInfo: { name: 'multi-harness-hub', title: 'MultiHarnessHub', version: '0.1.0' },
@@ -173,15 +225,15 @@ export class CodexAdapter implements HarnessAdapter {
     }
   }
 
-  private workerLost(): void {
-    const worker = this.worker;
+  private workerLost(worker: WindowsWorker): void {
+    if (this.worker !== worker) return;
     this.worker = undefined;
     this.starting = undefined;
     const error = new Error('Codex app-server disconnected');
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
     for (const id of this.turns.keys()) this.finishTurn(id, error);
-    if (worker) void worker.stop().catch(() => {});
+    void worker.stop().catch(() => {});
   }
 
   private output(frame: Record<string, unknown>): void {
@@ -209,9 +261,9 @@ export class CodexAdapter implements HarnessAdapter {
     });
   }
 
-  private receive(frame: Rpc): void {
+  private receive(frame: Rpc, worker: WindowsWorker): void {
     if (frame.id !== undefined && frame.method) {
-      void this.handleServerRequest(frame).catch(() => this.workerLost());
+      void this.handleServerRequest(frame, worker).catch(() => this.workerLost(worker));
       return;
     }
     if (typeof frame.id === 'number') {
@@ -243,12 +295,13 @@ export class CodexAdapter implements HarnessAdapter {
     else turn.resolve(turn.finalText ?? turn.text);
   }
 
-  private async handleServerRequest(frame: Rpc): Promise<void> {
+  private async handleServerRequest(frame: Rpc, worker: WindowsWorker): Promise<void> {
     const params = frame.params as { threadId?: string; command?: string; reason?: string } | undefined;
     const turn = params?.threadId && this.turns.get(params.threadId);
     if (frame.method === 'item/commandExecution/requestApproval' || frame.method === 'item/fileChange/requestApproval') {
       const summary = params?.command ?? params?.reason ?? 'Write to the Codex workspace';
       const decision = turn ? await turn.context.requestApproval(summary.slice(0, 2_000)) : 'deny';
+      if (this.worker !== worker || worker.stopping) return;
       this.output({ id: frame.id, result: { decision: decision === 'deny' ? 'decline' : 'accept' } });
       return;
     }

@@ -24,14 +24,14 @@ const endpoint = endpointFor(directory);
 const configFile = path.join(directory, 'config.json');
 const config = existsSync(configFile)
   ? JSON.parse(readFileSync(configFile, 'utf8')) as {
-    idle_timeout_ms?: number; allowed_roots?: string[]; max_permission?: string; web_port?: number;
+    idle_timeout_ms?: number; allowed_roots?: string[]; max_permission?: string; web_port?: number; codex_exe?: string;
   }
   : {};
 const idleMs = Math.max(250, config.idle_timeout_ms ?? 30_000);
 const lifecycle = new Lifecycle(idleMs);
 const jobs = new WindowsJobs();
 const adapters: Adapters = {
-  codex: new CodexAdapter(jobs), agy: new AgyAcpAdapter(jobs, directory), dsh: new DshAcpAdapter(jobs, directory),
+  codex: new CodexAdapter(jobs, config.codex_exe), agy: new AgyAcpAdapter(jobs, directory), dsh: new DshAcpAdapter(jobs, directory),
 };
 let database: HubStore;
 let sessions: Sessions;
@@ -227,7 +227,7 @@ if (listener) {
     if (config.max_permission !== undefined && config.max_permission !== maximum) throw new Error('Invalid max_permission');
     database = new HubStore(path.join(directory, 'hub.db'));
     sessions = new Sessions(adapters, database, config.allowed_roots ?? [], maximum);
-    tasks = new Tasks(database, (session) => sessions.close(session));
+    tasks = new Tasks(database, (session) => sessions.close(session), (worker) => sessions.forgetWorker(worker));
     const exportDirectory = path.join(directory, 'exports');
     try {
       const port = config.web_port ?? 0;

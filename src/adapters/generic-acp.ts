@@ -88,7 +88,7 @@ export abstract class GenericAcpAdapter implements HarnessAdapter {
       await this.select(slot, id, entries, ['thought_level', 'reasoning_effort'], options.effort);
       const native = {
         nativeId: id, cwd: options.cwd, model: options.model ?? entries.find((entry) => entry.id === 'model')?.currentValue,
-        effort: options.effort, permission: options.permission,
+        effort: options.effort, permission: options.permission, worker: slot.worker,
       };
       this.sessions.set(id, { slot, options: entries, native });
       return native;
@@ -100,14 +100,14 @@ export abstract class GenericAcpAdapter implements HarnessAdapter {
 
   async applyConfig(session: NativeSession, config: { permission: Permission; model?: string }): Promise<void> {
     const id = session.nativeId;
-    const current = this.session(id);
+    const current = this.session(session);
     if (this.writableSlot(session.permission) !== this.writableSlot(config.permission)) {
       await this.close(session);
       try {
         const next = await this.open({ ...session, ...config, model: config.model ?? session.model });
         Object.assign(session, next);
       } catch (error) {
-        await this.open(session).catch(() => {});
+        await this.open(session).then((restored) => Object.assign(session, restored)).catch(() => {});
         throw error;
       }
       return;
@@ -119,7 +119,7 @@ export abstract class GenericAcpAdapter implements HarnessAdapter {
   }
 
   async startTurn(session: NativeSession, prompt: string, context: TurnContext): Promise<string> {
-    const { slot } = this.session(session.nativeId);
+    const { slot } = this.session(session);
     context.signal.throwIfAborted();
     const turn: ActiveTurn = { text: '', context, tools: new Map() };
     this.turns.set(session.nativeId, turn);
@@ -136,18 +136,18 @@ export abstract class GenericAcpAdapter implements HarnessAdapter {
 
   async cancel(session: NativeSession): Promise<void> {
     const state = this.sessions.get(session.nativeId);
-    if (state && !state.slot.connection.signal.aborted) {
+    if (state && state.slot.worker === session.worker && !state.slot.worker.stopping && !state.slot.connection.signal.aborted) {
       await state.slot.connection.agent.notify('session/cancel', { sessionId: session.nativeId });
     }
   }
 
   async close(session: NativeSession): Promise<void> {
     const state = this.sessions.get(session.nativeId);
-    if (!state) return;
+    if (!state || state.slot.worker !== session.worker) return;
     if (!state.slot.connection.signal.aborted) {
       await this.request(state.slot, 'session/close', { sessionId: session.nativeId });
     }
-    this.sessions.delete(session.nativeId);
+    if (this.sessions.get(session.nativeId) === state) this.sessions.delete(session.nativeId);
   }
 
   protected request<T = unknown>(slot: Slot, method: string, params: unknown): Promise<T> {
@@ -164,18 +164,34 @@ export abstract class GenericAcpAdapter implements HarnessAdapter {
     if (updated.configOptions) options.splice(0, options.length, ...updated.configOptions);
   }
 
-  private session(id: string): AcpSessionState {
-    const state = this.sessions.get(id);
-    if (!state || state.slot.connection.signal.aborted) throw new Error('ACP session is unavailable');
+  private session(session: NativeSession): AcpSessionState {
+    const state = this.sessions.get(session.nativeId);
+    if (!state || state.slot.worker !== session.worker || state.slot.worker.stopping || state.slot.connection.signal.aborted) {
+      throw new Error('ACP session is unavailable');
+    }
     return state;
   }
 
-  private getSlot(writable: boolean): Promise<Slot> {
+  private async getSlot(writable: boolean): Promise<Slot> {
     const name = writable ? 'writable' : 'read-only';
     const current = this.slots.get(name);
-    if (current) return current;
-    const start = this.initialize(writable).catch((error) => {
-      this.slots.delete(name);
+    if (current) {
+      const slot = await current;
+      if (!slot.worker.stopping && !slot.connection.signal.aborted) return slot;
+      await slot.worker.stop();
+      if (this.slots.get(name) === current) this.slots.delete(name);
+      return this.getSlot(writable);
+    }
+    const start = this.initialize(writable).then((slot) => {
+      void slot.connection.closed.then(async () => {
+        this.ready.delete(slot);
+        for (const [id, session] of this.sessions) if (session.slot === slot) this.sessions.delete(id);
+        await slot.worker.stop();
+        if (this.slots.get(name) === start) this.slots.delete(name);
+      }).catch(() => {});
+      return slot;
+    }).catch((error) => {
+      if (this.slots.get(name) === start) this.slots.delete(name);
       throw error;
     });
     this.slots.set(name, start);
@@ -215,12 +231,6 @@ export abstract class GenericAcpAdapter implements HarnessAdapter {
       throw error;
     }
     this.ready.add(slot);
-    void connection.closed.then(() => {
-      this.ready.delete(slot);
-      this.slots.delete(writable ? 'writable' : 'read-only');
-      for (const [id, session] of this.sessions) if (session.slot === slot) this.sessions.delete(id);
-      return worker.stop();
-    }).catch(() => {});
     return slot;
   }
 }
