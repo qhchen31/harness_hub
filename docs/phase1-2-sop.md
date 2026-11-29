@@ -70,7 +70,7 @@ M0 用 `npm.cmd install --save-exact` 冻结运行依赖，用 `npm.cmd install 
 | --- | --- |
 | Codex | 优先直连 WindowsApps **0.171.0** 的 `codex app-server`，用同一可执行文件 `generate-ts`。从 `~/.codex/config.toml` 的 `[mcp_servers.*]` 生成 `-c mcp_servers.<name>.enabled=false` 覆盖，不改原文件。单进程多 thread，使用原生沙箱，`readOnlyStrength=enforced`。 |
 | AGY | `agy acp --sandbox --process-per-session`，保留全局登录与历史。以 `mode: plan`、权限默认拒绝和 Job 内核拦截守边界；按实际能力给出 `best-effort` 或经验证的 `enforced`。 |
-| DSH | `dsh --profile acp --patch <临时文件>`，仅提取 `~/.dsh/profiles/desktop/cordis.patch.yml` 的 `llm-pi-ai`，不可读写凭据文件。默认 `DSH_PERMISSION_MODE=read-only` 由原生沙箱硬阻断，标注 `enforced`；确认提权后才懒启动 `workspace-write` 槽，并配置已核验的 `@deepseek-ai/dsh-user-approval` 写审批。两槽各单进程多路复用，槽间迁移通过原生 `session/resume`，保留同一独占租约且旧槽先停止派单。 |
+| DSH | `dsh --profile acp --patch <临时文件>`，仅提取 `~/.dsh/profiles/desktop/cordis.patch.yml` 的 `llm-pi-ai`，不可读写凭据文件。默认 `DSH_PERMISSION_MODE=read-only` 由原生沙箱硬阻断，标注 `enforced`；确认提权后才懒启动 `workspace-write` 槽，并配置已核验的 `@deepseek-ai/dsh-user-approval` 写审批。本机安装包的审批插件 ID 为 `approval`（`policy: ask`）。默认可写时内置 `write` 不申请审批，故临时补丁同时将可写槽的初始沙箱设为只读，仅允许经验证的逐次 `workspace-write` 批准。两槽各单进程多路复用，槽间迁移通过原生 `session/resume`，保留同一独占租约且旧槽先停止派单。 |
 
 ### M0–M4 追溯矩阵
 
@@ -92,7 +92,7 @@ M0 用 `npm.cmd install --save-exact` 冻结运行依赖，用 `npm.cmd install 
 | M4.1 | §4.2–§4.3 / §5.1–§5.3 / §5.5 / §7.2 | 同一待验提交运行完整 Phase 1 Tier 1。目标 `test/` 下六个 Phase 1 文件、`package.json`、`docs/phase1-2-sop.md` | `npm.cmd run test:phase1` | 六类全部通过，无失败、跳过或模型调用，记录待验提交与结果 | `docs: record Phase 1 deterministic verification` |
 | M4.2 | §3.1 / §4.1–§4.3 / §5.1–§5.3 / §6.2 / §7.1 | 运行完整 Phase 1 冒烟，配置真实宿主入口并写 Checkpoint。目标 `scripts/smoke-phase1.ts`、`docs/phase1-2-sop.md` | `npm.cmd run smoke:p1 -- --full` | 下列真实冒烟与宿主检查全部通过，M0.1–M4.2 全部 `DONE`，Checkpoint 提交后解锁 Phase 2 | `docs: sign off Phase 1 checkpoint` |
 
-**M4 Gate**。`--full` 通过真实 MCP stdio 验证七个工具的名称和 schema，`hub_list_harnesses` 发现三端，`hub_list_sessions` 在三端均查到预先选定的桌面历史样本。每端在临时工作目录新建会话并完成低成本回显，至少一次单播、一次并行广播；以多个 turn 开始早于首个完成确认并行。复用已有测试会话做关闭、列表回查和按原生 ID 恢复。DSH 显式按需发现 OpenRouter 模型，验证同槽多会话及不同模型或 effort 不串扰，并在只读槽调用 DSH 内置文件 `write` 写入临时标记，确认沙箱拒绝且标记未生成。可写槽同样使用内置 `write`（两项均避开 §6.1 探针 A 的 `pwsh` / `0xC0000142`），以 `manual-approval` 做一次临时写审批检查并拒绝，须收到挂起快照且文件未落盘。分别走优雅退出和强杀，基于所创建进程的句柄确认子孙进程全部退出。使用任一真实主控宿主，把 MCP stdio 临时指向 `node <绝对 dist/src/mcp-shim/main.js 路径> --caller <harness>`（例如 `--caller agy`，供 §7.2 路由识别宿主）。重载后确认出现七个工具，成功调用 `hub_list_harnesses`，且该宿主的空白同构委派得到 `USE_NATIVE_SUBAGENT`。宿主检查无需额外付费回显。
+**M4 Gate**。`--full` 通过真实 MCP stdio 验证七个工具的名称和 schema，`hub_list_harnesses` 发现三端，`hub_list_sessions` 在三端均查到预先选定的桌面历史样本。每端在临时工作目录新建会话并完成低成本回显，至少一次单播、一次并行广播；以多个 turn 开始早于首个完成确认并行。复用已有测试会话做关闭、列表回查和按原生 ID 恢复；若引擎仍缓存线程，则在优雅退代后的新 Daemon 中恢复。DSH 显式按需发现 OpenRouter 模型，验证同槽多会话及不同模型或 effort 不串扰，并在只读槽调用 DSH 内置文件 `write` 写入临时标记，确认沙箱拒绝且标记未生成。可写槽同样使用内置 `write`（两项均避开 §6.1 探针 A 的 `pwsh` / `0xC0000142`），以 `manual-approval` 做一次临时写审批检查并拒绝，须收到挂起快照且文件未落盘。分别走优雅退出和强杀，基于所创建进程的句柄确认子孙进程全部退出。使用任一真实主控宿主，把 MCP stdio 临时指向 `node <绝对 dist/src/mcp-shim/main.js 路径> --caller <harness>`（例如 `--caller agy`，供 §7.2 路由识别宿主）。重载后确认出现七个工具，成功调用 `hub_list_harnesses`，且该宿主的空白同构委派得到 `USE_NATIVE_SUBAGENT`。宿主检查无需额外付费回显。
 
 在同一待验代码版本上通过 Tier 1、Tier 2 及宿主检查；记录结果与主控名称后提交下面的 Checkpoint。遇失败记 `BLOCKED`，只修当前阶段并重跑受影响的检查；最后在修复后的待验版本重跑 M4。**Checkpoint 已提交、M4 全过，方可动 Phase 2 文件。**
 
@@ -142,9 +142,9 @@ M0 用 `npm.cmd install --save-exact` 冻结运行依赖，用 `npm.cmd install 
 | 1 | M2.1 | §4.3 / §5.5 / §6.2 | DONE | SQLite 幂等与真实 junction 用例通过 | 8e6b9d7 | 普通桌面令牌 |
 | 1 | M2.2 | §4.3 / §5.1 / §5.3 | DONE | 审批提前返回、TTL/断连清理与重连归零用例通过 | 8e6b9d7 | 普通桌面令牌 |
 | 1 | M2.3 | §5.3 / §7.1–§7.2 | DONE | 原生租约、force_resume 和同构规则用例通过 | 8e6b9d7 | 普通桌面令牌 |
-| 1 | M3.1 | §3.1–§3.2 / §5.2–§5.5 / §7.1 | TODO | — | — | — |
-| 1 | M3.2 | §3.1–§3.2 / §5.1–§5.5 / §6.1 B / §7.1 | TODO | — | — | — |
-| 1 | M3.3 | §3.1–§3.2 / §5.1–§5.3 / §6.1 A / §7.1 | TODO | — | — | — |
+| 1 | M3.1 | §3.1–§3.2 / §5.2–§5.5 / §7.1 | DONE | Codex 真实发现，10 个模型、23 条原生历史 | af0092c | WindowsApps 原生 app-server |
+| 1 | M3.2 | §3.1–§3.2 / §5.1–§5.5 / §6.1 B / §7.1 | DONE | AGY 真实发现，11 个模型选项组、25 条原生历史 | 079483c | AGY 1.5.18 |
+| 1 | M3.3 | §3.1–§3.2 / §5.1–§5.3 / §6.1 A / §7.1 | DONE | DSH 补丁夹具通过；真实发现 5 个模型选项组、25 条历史 | 079483c | 真实写入门禁归 M4.2 |
 | 1 | M4.1 | §4.2–§4.3 / §5.1–§5.3 / §5.5 / §7.2 | TODO | — | — | Tier 1 |
 | 1 | M4.2 | §3.1 / §4.1–§4.3 / §5.1–§5.3 / §6.2 / §7.1 | TODO | — | — | Tier 2 / 宿主 / Gate |
 | 2 | M5.1 | §4.1 / §4.2 / §5.4 / §6.2 | TODO | — | — | 等待 M4 |
