@@ -8,7 +8,7 @@ import type { InitializeParams } from './codex-protocol/InitializeParams.js';
 import type { AgentMessageDeltaNotification } from './codex-protocol/v2/AgentMessageDeltaNotification.js';
 import type { ThreadStartParams } from './codex-protocol/v2/ThreadStartParams.js';
 import type { TurnStartParams } from './codex-protocol/v2/TurnStartParams.js';
-import { turnOutput, type Capabilities, type HarnessAdapter, type NativeHistory, type NativeSession, type OpenSession, type Permission, type TurnContext } from './harness-adapter.js';
+import { powershellLiteral, turnOutput, type Capabilities, type HarnessAdapter, type NativeHistory, type NativeSession, type OpenSession, type Permission, type TurnContext } from './harness-adapter.js';
 
 type Rpc = { id?: number | string; result?: unknown; method?: string; params?: unknown; error?: { code?: number } };
 type PendingRpc = { resolve(result: unknown): void; reject(error: Error): void };
@@ -53,6 +53,14 @@ export class CodexAdapter implements HarnessAdapter {
   private readonly turns = new Map<string, ActiveTurn>();
 
   constructor(private readonly jobs: WindowsJobs) {}
+
+  get online(): boolean {
+    return Boolean(this.worker && !this.worker.exited);
+  }
+
+  recoveryCommand(nativeId: string, cwd: string): string {
+    return `codex resume --cd ${powershellLiteral(cwd)} ${powershellLiteral(nativeId)}`;
+  }
 
   async discover(includeModels: boolean) {
     await this.ensureStarted();

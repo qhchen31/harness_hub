@@ -42,6 +42,8 @@ export interface TurnContext {
 export interface HarnessAdapter {
   readonly storeIdentity: string;
   readonly capabilities: Capabilities;
+  readonly online?: boolean;
+  recoveryCommand?(nativeId: string, cwd: string): string;
   discover(includeModels: boolean): Promise<{ online: boolean; capabilities: Capabilities; models?: unknown[] }>;
   open(options: OpenSession): Promise<NativeSession>;
   listSessions(filter: { cwd?: string; nativeId?: string; limit: number }): Promise<NativeHistory[]>;
@@ -54,4 +56,8 @@ export interface HarnessAdapter {
 
 export async function* turnOutput(turn: Promise<string>): AsyncIterable<string> {
   yield await turn;
+}
+
+export function powershellLiteral(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
 }

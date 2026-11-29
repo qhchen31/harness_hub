@@ -15,6 +15,7 @@ import { endpointFor, Lifecycle, publishDiscovery, runtimeDirectory, type Discov
 import { Sessions, type Adapters } from './sessions.js';
 import { HubStore } from './store.js';
 import { Tasks } from './tasks.js';
+import { removeExpiredExports, retentionMs, startWeb, type WebDisplay } from '../web/server.js';
 
 const { values } = parseArgs({ options: { runtime: { type: 'string' } } });
 const directory = runtimeDirectory(values.runtime);
@@ -22,7 +23,9 @@ restrictRuntimeDirectory(directory);
 const endpoint = endpointFor(directory);
 const configFile = path.join(directory, 'config.json');
 const config = existsSync(configFile)
-  ? JSON.parse(readFileSync(configFile, 'utf8')) as { idle_timeout_ms?: number; allowed_roots?: string[]; max_permission?: string }
+  ? JSON.parse(readFileSync(configFile, 'utf8')) as {
+    idle_timeout_ms?: number; allowed_roots?: string[]; max_permission?: string; web_port?: number;
+  }
   : {};
 const idleMs = Math.max(250, config.idle_timeout_ms ?? 30_000);
 const lifecycle = new Lifecycle(idleMs);
@@ -33,6 +36,8 @@ const adapters: Adapters = {
 let database: HubStore;
 let sessions: Sessions;
 let tasks: Tasks;
+let web: WebDisplay | undefined;
+let retentionTimer: NodeJS.Timeout | undefined;
 let discovery: Discovery | undefined;
 let closing = false;
 let activeCalls = 0;
@@ -68,6 +73,21 @@ function permission(value: unknown): Permission {
 function harness(value: unknown): Caller {
   if (value !== 'agy' && value !== 'dsh' && value !== 'codex') return invalid('Unknown harness');
   return value;
+}
+
+function readStatus() {
+  const active = [...sessions.active.values()];
+  return {
+    harnesses: Object.entries(adapters).map(([name, adapter]) => ({
+      harness: name,
+      availability: !adapter.online ? 'offline'
+        : active.some((session) => session.harness === name && tasks.busy(session.hubId)) ? 'busy' : 'idle',
+    })),
+    sessions: active.map((session) => ({
+      hub_session_id: session.hubId, harness: session.harness,
+      permission: session.native.permission, model: session.native.model,
+    })),
+  };
 }
 
 function enabled(value: unknown, key: string): boolean {
@@ -161,6 +181,7 @@ const listener = listenExclusive(endpoint, (stream) => {
   acceptControl(stream, discovery, lifecycle, {
     classify: (pid) => jobs.classify(pid),
     call,
+    issueWebToken: web ? () => web!.issue() : undefined,
     disconnect(owner) {
       for (const item of sessions.active.values()) {
         if (item.owner !== owner) continue;
@@ -179,6 +200,8 @@ function shutdown(exitCode: number): void {
   closing = true;
   lifecycle.state = 'DRAINING';
   clearInterval(tick);
+  clearInterval(retentionTimer);
+  web?.close();
   const drain = async () => {
     if (sessions) {
       await Promise.race([
@@ -205,6 +228,34 @@ if (listener) {
     database = new HubStore(path.join(directory, 'hub.db'));
     sessions = new Sessions(adapters, database, config.allowed_roots ?? [], maximum);
     tasks = new Tasks(database, (session) => sessions.close(session));
+    const exportDirectory = path.join(directory, 'exports');
+    try {
+      const port = config.web_port ?? 0;
+      if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new Error('Invalid web port');
+      web = await startWeb({
+        port, exportDirectory, status: readStatus,
+        conversations: (limit, hubId) => database.conversations(limit, hubId),
+        recovery: (entry) => {
+          const adapter = adapters[entry.harness as Caller];
+          const command = adapter?.recoveryCommand?.(entry.native_id, entry.cwd);
+          if (command) return { native_id: entry.native_id, cwd: entry.cwd, command };
+        },
+      });
+      const prune = () => {
+        const cutoff = Date.now() - retentionMs;
+        try {
+          database.pruneConversations(cutoff);
+          removeExpiredExports(exportDirectory, cutoff);
+        } catch {
+          console.error('Log retention cleanup was incomplete');
+        }
+      };
+      prune();
+      retentionTimer = setInterval(prune, 3_600_000);
+      retentionTimer.unref();
+    } catch {
+      console.error('Read-only Web listener could not start');
+    }
     discovery = publishDiscovery(directory, endpoint);
     process.once('SIGINT', () => shutdown(0));
     process.once('SIGTERM', () => shutdown(0));

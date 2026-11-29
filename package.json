@@ -10,7 +10,9 @@
     "build": "tsc -p tsconfig.json",
     "test:edge": "npm.cmd run build && node --test",
     "test:phase1": "npm.cmd run test:edge -- dist/test/mode1.test.js dist/test/windows-job.test.js dist/test/approval.test.js dist/test/path-idempotency.test.js dist/test/native-lease.test.js dist/test/dsh-patch.test.js",
-    "smoke:p1": "npm.cmd run build && node dist/scripts/smoke-phase1.js"
+    "smoke:p1": "npm.cmd run build && node dist/scripts/smoke-phase1.js",
+    "web:token": "node dist/src/daemon/web-token.js",
+    "smoke:p2": "npm.cmd run build && node dist/scripts/smoke-phase2.js"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.12.0",

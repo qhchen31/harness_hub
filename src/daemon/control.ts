@@ -44,6 +44,7 @@ export interface ControlHandlers {
   classify(pid: number): 'host' | 'nested' | 'denied';
   call?(owner: Owner, method: string, params: unknown): unknown;
   disconnect?(owner: Owner): void;
+  issueWebToken?(): { token: string; url: string; expires_at: string };
 }
 
 export function acceptControl(
@@ -70,10 +71,17 @@ export function acceptControl(
       return;
     }
     if (!owner) {
-      if (frame.type !== 'hello' || frame.generation !== discovery.generation) {
+      if (frame.generation !== discovery.generation) {
         refuse('stale');
         return;
       }
+      if (frame.type === 'web-token') {
+        if (lifecycle.state === 'DRAINING') return refuse('draining');
+        if (!handlers.issueWebToken) return refuse('denied');
+        sendFrame(stream, { type: 'web-token-issued', ...handlers.issueWebToken() }, () => stream.destroy());
+        return;
+      }
+      if (frame.type !== 'hello') return refuse('denied');
       const caller = frame.caller;
       if (caller !== 'agy' && caller !== 'dsh' && caller !== 'codex') {
         refuse('denied');
@@ -109,6 +117,35 @@ export function acceptControl(
         type: 'result', id, result: { error: { code: 'WORKER_LOST', message: 'Request failed', retryable: false, next_action: 'Read task state before retrying' } },
       }));
   });
+}
+
+export async function requestWebToken(directory: string): Promise<{ url: string; token: string; expires_at: string }> {
+  const endpoint = endpointFor(directory);
+  const discovery = readDiscovery(directory, endpoint);
+  if (!discovery) throw new Error('No running Daemon. Connect a harness first.');
+  const stream = createConnection(endpoint);
+  try {
+    return await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => stream.destroy(), 1_500);
+      stream.on('error', () => stream.destroy());
+      stream.once('close', () => {
+        clearTimeout(timer);
+        reject(new Error('No available running Daemon. Connect a harness first.'));
+      });
+      streamFrames(stream, (frame) => {
+        if (frame.type !== 'web-token-issued' || typeof frame.url !== 'string'
+          || typeof frame.token !== 'string' || typeof frame.expires_at !== 'string') {
+          const reason = frame.type === 'draining' ? 'Daemon is draining' : 'Web token request was denied';
+          reject(new Error(reason));
+          return;
+        }
+        resolve({ url: frame.url, token: frame.token, expires_at: frame.expires_at });
+      });
+      stream.once('connect', () => sendFrame(stream, { type: 'web-token', generation: discovery.generation }));
+    });
+  } finally {
+    stream.destroy();
+  }
 }
 
 export class ControlClient {

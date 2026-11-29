@@ -18,6 +18,7 @@ export abstract class GenericAcpAdapter implements HarnessAdapter {
   private readonly slots = new Map<string, Promise<Slot>>();
   private readonly sessions = new Map<string, AcpSessionState>();
   private readonly turns = new Map<string, ActiveTurn>();
+  private readonly ready = new Set<Slot>();
 
   constructor(private readonly discoveryDirectory: string) {}
 
@@ -26,6 +27,10 @@ export abstract class GenericAcpAdapter implements HarnessAdapter {
   protected abstract occupied(item: History): boolean;
   protected abstract policy(slot: Slot, id: string, options: ConfigOption[], permission: Permission): Promise<void>;
   protected readonly resumeMethod: 'session/resume' | 'session/load' = 'session/resume';
+
+  get online(): boolean {
+    return this.ready.size > 0;
+  }
 
   protected approvalSummary(id: string, tool?: ToolEntry): string | undefined {
     return tool?.title ? `${tool.title} (${id})` : `ACP tool ${id}`;
@@ -209,7 +214,9 @@ export abstract class GenericAcpAdapter implements HarnessAdapter {
       await worker.stop();
       throw error;
     }
+    this.ready.add(slot);
     void connection.closed.then(() => {
+      this.ready.delete(slot);
       this.slots.delete(writable ? 'writable' : 'read-only');
       for (const [id, session] of this.sessions) if (session.slot === slot) this.sessions.delete(id);
       return worker.stop();

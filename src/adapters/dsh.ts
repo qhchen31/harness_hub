@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { WindowsJobs } from '../platform/windows-job.js';
 import { desktopPatch } from './dsh-patch.js';
 import { GenericAcpAdapter, type History } from './generic-acp.js';
-import type { Capabilities, Permission } from './harness-adapter.js';
+import { powershellLiteral, type Capabilities, type Permission } from './harness-adapter.js';
 
 const dshHome = path.join(homedir(), '.dsh');
 
@@ -41,6 +41,10 @@ export class DshAcpAdapter extends GenericAcpAdapter {
 
   protected writableSlot(permission: Permission): boolean {
     return permission !== 'read-only';
+  }
+
+  recoveryCommand(nativeId: string, cwd: string): string {
+    return `Set-Location -LiteralPath ${powershellLiteral(cwd)}; dsh tui --resume ${powershellLiteral(nativeId)}`;
   }
 
   protected override approvalSummary(_id: string, tool?: { title: string; input: unknown }): string | undefined {

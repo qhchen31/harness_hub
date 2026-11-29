@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { errorResult, HubError, invalid } from './errors.js';
+import type { Conversation } from '../web/server.js';
 
 function digest(payload: unknown): string {
   const json = JSON.stringify(payload, (_key, value: unknown) => {
@@ -35,11 +36,14 @@ export class HubStore {
       CREATE UNIQUE INDEX IF NOT EXISTS session_alias ON sessions(harness, store, alias) WHERE alias IS NOT NULL;
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, snapshot TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS conversation (
-        id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, hub_id TEXT NOT NULL, harness TEXT NOT NULL,
+        id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, hub_id TEXT NOT NULL, caller_harness TEXT, harness TEXT NOT NULL,
         model TEXT, native_id TEXT NOT NULL, cwd TEXT NOT NULL,
         prompt TEXT NOT NULL, reply TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, elapsed_ms INTEGER NOT NULL
       );
     `);
+    if (!this.db.prepare('PRAGMA table_info(conversation)').all().some((column) => column.name === 'caller_harness')) {
+      this.db.exec('ALTER TABLE conversation ADD COLUMN caller_harness TEXT');
+    }
   }
 
   async once(method: string, id: string | undefined, payload: unknown, action: () => Promise<unknown>): Promise<unknown> {
@@ -86,13 +90,25 @@ export class HubStore {
   }
 
   recordConversation(row: {
-    taskId: string; hubId: string; harness: string; model?: string; nativeId: string; cwd: string;
+    taskId: string; hubId: string; callerHarness?: string; harness: string; model?: string; nativeId: string; cwd: string;
     prompt: string; reply: string; status: string; started: number; elapsed: number;
   }): void {
     this.db.prepare(`
-      INSERT INTO conversation(task_id,hub_id,harness,model,native_id,cwd,prompt,reply,status,created_at,elapsed_ms)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?)
-    `).run(row.taskId, row.hubId, row.harness, row.model ?? null, row.nativeId, row.cwd,
+      INSERT INTO conversation(task_id,hub_id,caller_harness,harness,model,native_id,cwd,prompt,reply,status,created_at,elapsed_ms)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+    `).run(row.taskId, row.hubId, row.callerHarness ?? null, row.harness, row.model ?? null, row.nativeId, row.cwd,
       row.prompt, row.reply, row.status, row.started, row.elapsed);
+  }
+
+  conversations(limit: number, hubId?: string): Conversation[] {
+    const sql = 'SELECT * FROM conversation';
+    const suffix = ' ORDER BY created_at DESC, id DESC LIMIT ?';
+    const rows = hubId ? this.db.prepare(sql + ' WHERE hub_id=?' + suffix).all(hubId, limit)
+      : this.db.prepare(sql + suffix).all(limit);
+    return rows as unknown as Conversation[];
+  }
+
+  pruneConversations(cutoff: number): void {
+    this.db.prepare('DELETE FROM conversation WHERE created_at < ?').run(cutoff);
   }
 }

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MultiHarnessHub</title>
+  <link rel="stylesheet" href="/panel.css">
+  <script src="/panel.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>MultiHarnessHub</h1>
+    <div id="harness-status" aria-label="Harness status"></div>
+  </header>
+  <main>
+    <form id="login" autocomplete="off" method="post" action="/login" hidden>
+      <label for="token">One-time login code</label>
+      <div class="actions">
+        <input id="token" type="password" required autocomplete="off">
+        <button type="submit">Sign in</button>
+      </div>
+      <p>Get a code with <code>npm.cmd run web:token</code>.</p>
+    </form>
+    <section id="feed" aria-labelledby="conversations-title" hidden>
+      <div class="toolbar">
+        <h2 id="conversations-title">Conversations</h2>
+        <div class="actions">
+          <select id="session" aria-label="Session filter"><option value="">All sessions</option></select>
+          <button id="export-jsonl" type="button">Export JSONL</button>
+          <button id="export-md" type="button">Export Markdown</button>
+        </div>
+      </div>
+      <div id="conversations"></div>
+    </section>
+    <p id="notice" role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>

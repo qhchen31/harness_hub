@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import type { WindowsJobs } from '../platform/windows-job.js';
 import { GenericAcpAdapter, type ConfigOption, type History, type Slot } from './generic-acp.js';
-import type { Capabilities, Permission } from './harness-adapter.js';
+import { powershellLiteral, type Capabilities, type Permission } from './harness-adapter.js';
 
 export class AgyAcpAdapter extends GenericAcpAdapter {
   readonly storeIdentity = path.join(homedir(), '.gemini', 'antigravity', 'conversations');
@@ -16,9 +16,17 @@ export class AgyAcpAdapter extends GenericAcpAdapter {
   }
 
   protected launch() {
-    const executable = process.env.MHH_AGY_EXE ?? path.join(homedir(), '.gemini', 'bin', 'agy.exe');
+    const executable = this.executable();
     if (!existsSync(executable)) throw new Error('AGY executable not found');
     return this.jobs.spawn(executable, ['acp', '--sandbox', '--process-per-session']);
+  }
+
+  recoveryCommand(nativeId: string, cwd: string): string {
+    return `Set-Location -LiteralPath ${powershellLiteral(cwd)}; & ${powershellLiteral(this.executable())} --conversation ${powershellLiteral(nativeId)}`;
+  }
+
+  private executable(): string {
+    return process.env.MHH_AGY_EXE ?? path.join(homedir(), '.gemini', 'bin', 'agy.exe');
   }
 
   protected writableSlot(): boolean {

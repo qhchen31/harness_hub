@@ -124,7 +124,8 @@ export class Tasks {
       clearTimeout(deadline);
       this.settle(task, 'deny');
       this.store.recordConversation({
-        taskId: snapshot.task_id, hubId: session.hubId, harness: session.harness, model: session.native.model,
+        taskId: snapshot.task_id, hubId: session.hubId, callerHarness: session.owner.caller,
+        harness: session.harness, model: session.native.model,
         nativeId: session.native.nativeId, cwd: session.native.cwd, prompt, reply: text,
         status: snapshot.status, started, elapsed: Date.now() - started,
       });
