@@ -3,6 +3,8 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CodexAdapter } from '../adapters/codex.js';
+import { AgyAcpAdapter } from '../adapters/agy.js';
+import { DshAcpAdapter } from '../adapters/dsh.js';
 import type { ApprovalDecision, Permission } from '../adapters/harness-adapter.js';
 import type { NativePipeConnection } from '../platform/windows.js';
 import { listenExclusive, restrictRuntimeDirectory } from '../platform/windows.js';
@@ -25,7 +27,9 @@ const config = existsSync(configFile)
 const idleMs = Math.max(250, config.idle_timeout_ms ?? 30_000);
 const lifecycle = new Lifecycle(idleMs);
 const jobs = new WindowsJobs();
-const adapters: Adapters = { codex: new CodexAdapter(jobs) };
+const adapters: Adapters = {
+  codex: new CodexAdapter(jobs), agy: new AgyAcpAdapter(jobs, directory), dsh: new DshAcpAdapter(jobs, directory),
+};
 let database: HubStore;
 let sessions: Sessions;
 let tasks: Tasks;

@@ -28,7 +28,7 @@ export function locateCodex(): string {
   return executable;
 }
 
-function mcpOverrides(): string[] {
+export function mcpOverrides(): string[] {
   const home = process.env.CODEX_HOME ?? path.join(homedir(), '.codex');
   const config = path.join(home, 'config.toml');
   if (!existsSync(config)) return [];
