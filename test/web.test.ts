@@ -61,12 +61,19 @@ test('web-auth uses the local guarded pipe, exact hosts and same-origin one-shot
     const second = await requestWebToken(directory);
     const base = second.url;
     const port = new URL(base).port;
+    assert.ok(Number(port) >= 49_152, 'automatic ports are in the browser-safe range');
     const login = (code: string, route = '/login', headers: OutgoingHttpHeaders = {}) =>
       http(base, route, { method: 'POST', headers: { Origin: base, ...headers }, body: { token: code } });
     const poison = await http(base, '/', { headers: { Host: `rebound.invalid:${port}`, 'X-Forwarded-Host': `127.0.0.1:${port}` } });
     assert.equal(poison.status, 403);
     assert.match(String(poison.headers['content-security-policy']), /frame-ancestors 'none'/);
     assert.equal(poison.headers['cache-control'], 'no-store');
+    const page = await http(base, '/', { headers: {
+      'Sec-Fetch-Site': 'none', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document',
+    } });
+    assert.equal(page.status, 200);
+    assert.match(page.body, /autocomplete="one-time-code"/);
+    assert.doesNotMatch(page.body, /type="password"/);
     assert.equal((await http(base, '/api/status')).status, 401);
     assert.equal((await http(base, '/login')).status, 405);
     assert.equal((await login(second.token, '/login?code=supplied-in-url')).status, 403);

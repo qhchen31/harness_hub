@@ -20,6 +20,7 @@ article, #login { background: #fff; border: 1px solid #cad3db; border-radius: .3
 #login { max-width: 30rem; margin: 2rem auto; }
 #login label { display: block; font-weight: 650; margin-bottom: .4rem; }
 #login p { margin-bottom: 0; }
+#token { -webkit-text-security: disc; }
 button, select, input { font: inherit; padding: .34rem .54rem; border: 1px solid #8798a6; border-radius: .25rem; }
 button { cursor: pointer; background: #edf5f8; color: #123449; }
 button:hover { background: #dbeaf0; }

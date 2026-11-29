@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -203,14 +203,36 @@ export async function startWeb(surface: ReadSurface): Promise<WebDisplay> {
       else res.destroy();
     });
   });
-  await new Promise<void>((resolve, rejectStart) => {
-    server.once('error', rejectStart);
-    server.listen(port, '127.0.0.1', () => {
-      server.off('error', rejectStart);
-      port = (server.address() as AddressInfo).port;
-      resolve();
+  async function listen(candidate: number): Promise<void> {
+    await new Promise<void>((resolve, rejectStart) => {
+      const failed = (error: Error) => {
+        server.off('listening', bound);
+        rejectStart(error);
+      };
+      const bound = () => {
+        server.off('error', failed);
+        resolve();
+      };
+      server.once('error', failed);
+      server.once('listening', bound);
+      server.listen(candidate, '127.0.0.1');
     });
-  });
+  }
+  if (port) {
+    await listen(port);
+  } else {
+    // The Windows dynamic-port range can include HTTP ports blocked by Fetch.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await listen(randomInt(49_152, 65_536));
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (attempt >= 7 || (code !== 'EADDRINUSE' && code !== 'EACCES')) throw error;
+      }
+    }
+  }
+  port = (server.address() as AddressInfo).port;
   return {
     issue() {
       const token = randomBytes(18).toString('base64url');

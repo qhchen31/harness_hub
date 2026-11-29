@@ -1,8 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" translate="no">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="google" content="notranslate">
   <title>MultiHarnessHub</title>
   <link rel="stylesheet" href="/panel.css">
   <script src="/panel.js" defer></script>
@@ -16,7 +17,7 @@
     <form id="login" autocomplete="off" method="post" action="/login" hidden>
       <label for="token">One-time login code</label>
       <div class="actions">
-        <input id="token" type="password" required autocomplete="off">
+        <input id="token" type="text" required autocomplete="one-time-code" spellcheck="false" autocapitalize="none">
         <button type="submit">Sign in</button>
       </div>
       <p>Get a code with <code>npm.cmd run web:token</code>.</p>

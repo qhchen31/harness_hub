@@ -90,7 +90,7 @@ try {
     const finish = new AbortController();
     process.stdin.resume();
     process.stdin.once('data', () => finish.abort());
-    await delay(120_000, undefined, { signal: finish.signal }).catch(() => {});
+    await delay(240_000, undefined, { signal: finish.signal }).catch(() => {});
     process.stdin.pause();
   }
 } finally {
