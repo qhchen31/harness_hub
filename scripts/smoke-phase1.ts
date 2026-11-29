@@ -230,10 +230,9 @@ async function fullSmoke() {
   }
   console.log('Parallel broadcast completed across Codex, AGY and two DSH sessions');
   await call('hub_control', { action: 'close', target_id: codex.hub_session_id });
-  const again = await call('hub_open_session', { harness: 'codex', working_dir: work, session_id: codex.native_session_id });
-  assert.equal(again.native_session_id, codex.native_session_id);
   await validateDshPolicy(models.dsh, dsh.hub_session_id);
   await validateHost();
+  return codex.native_session_id as string;
 }
 
 let ownedTree: number[] | undefined;
@@ -243,7 +242,7 @@ try {
   assert.ok(listed.tools.some(({ name }) => name === 'hub_send'));
   if (mode === '--full') {
     assert.deepEqual(listed.tools.map(({ name }) => name).sort(), tools.map(({ name }) => name).sort());
-    await fullSmoke();
+    const previousNativeId = await fullSmoke();
     const daemon = readDiscovery(runtime, endpointFor(runtime))!;
     ownedTree = processTree(daemon.pid);
     assert.ok(ownedTree.length >= 4, 'Expected three supervised worker processes');
@@ -261,6 +260,16 @@ try {
     try {
       await reopened.connect(next);
       await reopened.callTool({ name: 'hub_list_harnesses', arguments: {} });
+      const resumed = await reopened.callTool({ name: 'hub_open_session', arguments: {
+        harness: 'codex', working_dir: work, session_id: previousNativeId,
+      } });
+      assert.ok('content' in resumed && Array.isArray(resumed.content));
+      const message = resumed.content.find((entry) => entry.type === 'text');
+      assert.ok(message);
+      const result = JSON.parse(message.text);
+      assert.equal(result.native_session_id, previousNativeId, result.error?.message);
+      assert.equal(result.permission, 'read-only');
+      console.log('Codex test session resumed by native ID in a fresh Daemon generation');
       const fresh = readDiscovery(runtime, endpointFor(runtime))!;
       assert.notEqual(fresh.generation, daemon.generation);
       ownedTree = processTree(fresh.pid);
