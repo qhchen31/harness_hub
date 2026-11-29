@@ -1,6 +1,8 @@
 import { parseArgs } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { NativePipeConnection } from '../platform/windows.js';
 import { listenExclusive, restrictRuntimeDirectory } from '../platform/windows.js';
+import { WindowsJobs } from '../platform/windows-job.js';
 import { acceptControl } from './control.js';
 import { endpointFor, Lifecycle, publishDiscovery, runtimeDirectory, type Discovery } from './lifecycle.js';
 
@@ -10,6 +12,7 @@ restrictRuntimeDirectory(directory);
 const endpoint = endpointFor(directory);
 const idleMs = 30_000;
 const lifecycle = new Lifecycle(idleMs);
+const jobs = new WindowsJobs();
 let discovery: Discovery | undefined;
 let closing = false;
 
@@ -18,7 +21,7 @@ const listener = listenExclusive(endpoint, (stream) => {
     stream.destroy();
     return;
   }
-  acceptControl(stream, discovery, lifecycle, { classify: () => 'host' });
+  acceptControl(stream, discovery, lifecycle, { classify: (pid) => jobs.classify(pid) });
 }, (error) => {
   console.error(error.message);
   shutdown(1);
@@ -29,10 +32,10 @@ function shutdown(exitCode: number): void {
   closing = true;
   lifecycle.state = 'DRAINING';
   clearInterval(tick);
-  setTimeout(() => {
+  void Promise.allSettled([jobs.stopAll(), delay(200)]).then(([stop]) => {
     listener?.close();
-    process.exitCode = exitCode;
-  }, 200);
+    process.exitCode = stop.status === 'fulfilled' ? exitCode : 1;
+  });
 }
 
 const tick = listener ? setInterval(() => {
