@@ -4,6 +4,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { connectMode1, type ControlClient } from '../daemon/control.js';
 import { runtimeDirectory } from '../daemon/lifecycle.js';
+import { tools } from './tools.js';
 
 const { values } = parseArgs({
   options: {
@@ -20,7 +21,7 @@ if (process.env.MHH_WORKER !== '1') {
 }
 
 const server = new Server({ name: 'MultiHarnessHub', version: '0.1.0' }, { capabilities: { tools: {} } });
-server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [] }));
+server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: control === 'nested' ? [] : tools }));
 server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
   const result = control === 'nested'
     ? { error: { code: 'POLICY_UNENFORCEABLE', message: 'Nested worker', retryable: false, next_action: 'Use the native subagent' } }

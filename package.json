@@ -8,7 +8,8 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test:edge": "npm.cmd run build && node --test"
+    "test:edge": "npm.cmd run build && node --test",
+    "smoke:p1": "npm.cmd run build && node dist/scripts/smoke-phase1.js"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.12.0",
