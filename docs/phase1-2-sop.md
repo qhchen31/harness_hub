@@ -98,7 +98,7 @@ M0 用 `npm.cmd install --save-exact` 冻结运行依赖，用 `npm.cmd install 
 
 ## 3. Phase 2 执行标准
 
-- 只读服务使用 `node:http`，监听独立 `127.0.0.1:<port>`。默认由系统分配端口，可在 `config.json` 设定 `web_port`；取码 CLI 同时返回本代的访问地址，查询只读数据接口，不复用命名管道控制路由或凭证。仅放行字面 `Host` 为 `127.0.0.1:<port>` 或 `localhost:<port>`；不采信代理转发头。先比较 Host，再按该 origin 校验 `Origin` 和 Fetch Metadata。浏览器普通首访 GET 可无 Origin；跨站/跨源上下文拒绝，所有响应均无 CORS 授权头。
+- 只读服务使用 `node:http`，监听独立 `127.0.0.1:<port>`。默认从 49152–65535 选择可用端口，避开 Fetch 屏蔽端口。可在 `config.json` 设定 `web_port`；取码 CLI 同时返回本代的访问地址，查询只读数据接口，不复用命名管道控制路由或凭证。仅放行字面 `Host` 为 `127.0.0.1:<port>` 或 `localhost:<port>`；不采信代理转发头。先比较 Host，再按该 origin 校验 `Origin` 和 Fetch Metadata。浏览器普通首访 GET 可无 Origin；跨站/跨源上下文拒绝，所有响应均无 CORS 授权头。
 - Mode 1 后台 Daemon 没有可见终端。运行中的 Daemon 通过 `npm.cmd run web:token` 按需签发 5 分钟一次性口令，由 CLI 在调用者终端显示。这是对 §5.4 启动打印方式的修订，保留既定认证边界。CLI 仅连当前用户 ACL 管道，核对启动代并通过内核 Job 守卫；取码请求独立于 MCP 工具，不创建 shim 租约，也不拉起 Daemon。无运行实例或处于 `DRAINING` 时直接报错。每次签发使上一未用口令失效，仅同源 `POST /login` 请求体接受口令。要求精确 Origin 和同源 Fetch Metadata，拒 URL 传参及重放；消费后发 `HttpOnly; SameSite=Strict; Path=/` 的 host-only 只读 Cookie。会话绑定启动代和登录 origin。全部 Web 响应含 `Cache-Control: no-store` 和 CSP（含 `frame-ancestors 'none'`）。口令与 MCP stdio、URL、日志和导出隔离。
 - 四项读功能逐项实现。**① 状态栏**（`GET /api/status`）显示 AGY/Codex/DSH 在线、空闲/忙碌及活跃会话模型和权限。**② 主从对话流**（`GET /api/conversations`）按时间和会话轮询，只展示 Prompt/Reply、Harness、模型/Agent、会话 ID、耗时和状态，用 `textContent` 渲染。**③ 一键复制恢复信息**使用同一会话读响应的 `native_id`、`cwd` 与 Adapter 核验过的 CLI 命令，在浏览器仅复制文字。**④ 导出**（`GET /api/export?format=jsonl` / `format=md`）返回原始 JSONL 和可读 Markdown 附件，文件名仅含固定前缀与时间戳。单次最多 **1,000 条且 2 MiB UTF-8**，按完整记录截断并提示缩小范围，禁止半行 JSON。
 - 以 **30 天**为默认保留期，Daemon 启动和日常定时清理本 Hub 对话日志及默认导出目录中过期的 Hub 导出；以记录时间和导出文件名中由 Daemon 写入的生成时间为基准。清理限定在日志和产物，不穿越链接，不遍历原生历史或浏览器已下载的位置。
@@ -112,7 +112,7 @@ M0 用 `npm.cmd install --save-exact` 冻结运行依赖，用 `npm.cmd install 
 | M6.1 | §5.4 / §6.2 | 加日志保留期，跑完整 Web 边界集。目标 `src/daemon/{main,store}.ts`、`src/web/server.ts`、`test/web.test.ts` | `npm.cmd run test:edge -- dist/test/web.test.js` | 注入时钟验证 30 天边界，仅删除过期的 Hub 日志和导出；新数据、会话及目录外内容保留；第七类全部通过 | `feat: enforce thirty-day log retention` |
 | M6.2 | §5.4 / §6.2 | 用已种入的短样本跑 HTTP 冒烟与 1 分钟浏览器目视检查，记录结果。目标 `scripts/smoke-phase2.ts`、`package.json`、`docs/phase1-2-sop.md` | `npm.cmd run smoke:p2` | 后台 Daemon 通过 `web:token` 按需取码，同源换 Cookie 后，状态、对话流、恢复字段和两种导出均可用；浏览器确认登录、显示/轮询、纯文本、复制和导出，界面无控制入口 | `docs: record Phase 2 smoke and visual acceptance` |
 
-`smoke:p2` 编译后由 Node 运行脚本，以 `fetch`/HTTP 访问真实本地监听，使用临时库中的主从短对话。目视用 `127.0.0.1` 全程访问，投放一条含 HTML 标签的文本样本确认逐字显示，并点一次复制与导出。可用 `npm.cmd run smoke:p2 -- --visual` 暂时保留合成示例面板，由测试进程击键结束。Phase 2 冒烟无需调用模型。
+`smoke:p2` 编译后由 Node 运行脚本，以 `fetch`/HTTP 访问真实本地监听，使用临时库中的主从短对话。目视用 `127.0.0.1` 全程访问，投放一条含 HTML 标签的文本样本确认逐字显示，并点一次复制与导出。可用 `npm.cmd run smoke:p2 -- --visual` 暂时保留合成示例面板，检查完回到冒烟终端按 Enter 清理。Phase 2 冒烟无需调用模型。
 
 ## 4. 验证预算
 
@@ -147,10 +147,10 @@ M0 用 `npm.cmd install --save-exact` 冻结运行依赖，用 `npm.cmd install 
 | 1 | M3.3 | §3.1–§3.2 / §5.1–§5.3 / §6.1 A / §7.1 | DONE | DSH 补丁夹具通过；真实发现 5 个模型选项组、25 条历史 | 079483c | 真实写入门禁归 M4.2 |
 | 1 | M4.1 | §4.2–§4.3 / §5.1–§5.3 / §5.5 / §7.2 | DONE | 退出 0，六类共 8 项全部通过 | eb268c7 | 普通桌面令牌，零模型费用 |
 | 1 | M4.2 | §3.1 / §4.1–§4.3 / §5.1–§5.3 / §6.2 / §7.1 | DONE | 退出 0，三端并行、双 DSH 槽、宿主、跨代恢复及两种清树均通过 | eb268c7 | Phase 1 Gate 通过 |
-| 2 | M5.1 | §4.1 / §4.2 / §5.4 / §6.2 | DONE | 真实管道取码、嵌套 Job 拒绝、两种 Host、Origin/Fetch Metadata、Cookie 与过期/重放均通过 | 4cb77c2 | 等待 M4 |
-| 2 | M5.2 | §5.4 / §5.5 | DONE | 导出条数和 UTF-8 字节上限、两种格式及 HTTP 四项功能通过 | 4cb77c2 | — |
-| 2 | M6.1 | §5.4 / §6.2 | DONE | Web 边界全集 3/3，30 天清理保留边界记录和目录外路径 | 4cb77c2 | Tier 1 |
-| 2 | M6.2 | §5.4 / §6.2 | DOING | HTTP 冒烟已通过，待浏览器目视 | 4cb77c2 | Tier 2 / 目视 |
+| 2 | M5.1 | §4.1 / §4.2 / §5.4 / §6.2 | DONE | 真实管道取码、嵌套 Job 拒绝、两种 Host、Origin/Fetch Metadata、Cookie 与过期/重放均通过 | 2e10738 | 等待 M4 |
+| 2 | M5.2 | §5.4 / §5.5 | DONE | 导出条数和 UTF-8 字节上限、两种格式及 HTTP 四项功能通过 | 2e10738 | — |
+| 2 | M6.1 | §5.4 / §6.2 | DONE | Web 边界全集 3/3，30 天清理保留边界记录和目录外路径 | 2e10738 | Tier 1 |
+| 2 | M6.2 | §5.4 / §6.2 | DONE | HTTP 冒烟及 Chrome 目视通过。确认纯文本、复制及实际 JSONL 下载 | 2e10738 | Tier 2 / 目视 |
 
 ### M4 Gate Checkpoint
 
@@ -159,3 +159,16 @@ M0 用 `npm.cmd install --save-exact` 冻结运行依赖，用 `npm.cmd install 
 - [x] `npm.cmd run smoke:p1 -- --full` 退出 0。三端旧历史、四会话并行、DSH OpenRouter 发现、内置写入阻断和审批拒绝、Codex 跨代原生恢复通过。优雅退出与强杀均确认本次子孙进程全部退出。
 - [x] 真实 WindowsApps Codex app-server 以 `--caller codex` 接入，列出七项工具。列表调用成功，同构新建返回 `USE_NATIVE_SUBAGENT`。
 - [x] M4.2 记为 `DONE`，本 Checkpoint 随 Gate 提交。执行验收由 Codex 于 2026-11-30 记录，Phase 2 状态 `UNLOCKED`。
+
+
+### M6 Gate Checkpoint
+
+- [x] M5.1–M6.2 全部完成。待验代码 `2e10738`。
+- [x] `npm.cmd run test:phase1` 复验 8 项通过，`npm.cmd run test:edge -- dist/test/web.test.js` 通过 3 项。
+- [x] `npm.cmd run smoke:p2` 退出 0。仅用合成记录验证本机按需取码、状态、对话、恢复字段和两种导出。
+- [x] Chrome 目视验证一次性码表单、状态栏、逐字显示的合成对话、恢复信息复制和 JSONL 下载。浏览器检查修正了 Windows 自动分配端口落入 Fetch 屏蔽列表，以及 Chrome 提议保存一次性码的问题。
+- [x] 只读面保持独立监听。在合成会话中看到的 Chrome 下载已清理。执行验收由 Codex 于 2026-11-30 记录。
+
+### 日常接入
+
+编译后将主控的 MCP stdio 入口指向 `node`，参数为 `dist/src/mcp-shim/main.js` 的绝对路径和 `--caller <agy|dsh|codex>`。可在 `~/.multi-harness-hub/config.json` 的 `allowed_roots` 填入已授权的绝对工作目录。主控已连入运行中的 Daemon 时，在仓库根执行 `npm.cmd run web:token` 获取本代的 URL 和 5 分钟一次性码，在面板登录表单中使用。
