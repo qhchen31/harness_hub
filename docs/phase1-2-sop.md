@@ -11,10 +11,10 @@
 | 1 | `.gitignore`、`package.json`、`package-lock.json`、`tsconfig.json` | 单仓、锁版本、编译至 `dist/`。不提交运行态、临时目录和编译产物 |
 | 1 | `src/platform/windows.ts`、`src/platform/windows-job.ts` | 前者持有 Windows 管道/句柄、用户 ACL 与 detached 启动原语，后者处理 Job 创建、进程绑定与归属判定 |
 | 1 | `src/daemon/main.ts`、`src/daemon/lifecycle.ts`、`src/daemon/control.ts` | Daemon 入口和组装、Mode 1 生命周期、命名管道认证与控制请求 |
-| 1 | `src/daemon/store.ts`、`src/daemon/sessions.ts`、`src/daemon/tasks.ts` | SQLite 状态和对话记录、规范路径与会话租约、并发任务与审批状态 |
+| 1 | `src/daemon/store.ts`、`src/daemon/sessions.ts`、`src/daemon/tasks.ts`、`src/daemon/errors.ts` | SQLite 状态和对话记录、规范路径与会话租约、并发任务与审批状态 |
 | 1 | `src/mcp-shim/main.ts`、`src/mcp-shim/tools.ts` | stdio 入口、转发与空工具表、七个 schema |
 | 1 | `src/adapters/harness-adapter.ts`、`src/adapters/generic-acp.ts`、`src/adapters/agy.ts`、`src/adapters/dsh.ts`、`src/adapters/dsh-patch.ts`、`src/adapters/codex.ts` | 意图接口、共用 ACP、三个真实 Adapter、DSH 定向补丁；Codex 生成类型置于 `src/adapters/codex-protocol/` |
-| 1 | `test/mode1.test.ts`、`test/windows-job.test.ts`、`test/approval.test.ts`、`test/path-idempotency.test.ts`、`test/native-lease.test.ts`、`test/dsh-patch.test.ts`、`test/fixtures/process-tree.ts` | Tier 1 前六类；共用一棵可控的子孙进程树夹具 |
+| 1 | `test/mode1.test.ts`、`test/windows-job.test.ts`、`test/approval.test.ts`、`test/path-idempotency.test.ts`、`test/native-lease.test.ts`、`test/dsh-patch.test.ts`、`test/fixtures/process-tree.ts`、`test/fixtures/adapter.ts` | Tier 1 前六类；共用子孙进程树和小型协议夹具 |
 | 1 | `scripts/smoke-phase1.ts`、`docs/phase1-2-sop.md` | Tier 2 Phase 1 按需冒烟、验收账本和 Checkpoint |
 | 2 | `src/web/server.ts`、`src/web/panel.html`、`src/web/panel.js`、`src/web/panel.css` | 只读 HTTP、单 HTML、原生 JS/CSS 轮询 |
 | 2 | `src/daemon/web-token.ts`、`src/daemon/control.ts`、`package.json` | 本机取码 CLI 及管道的单用途本地请求，MCP 工具表维持七项 |
@@ -139,9 +139,9 @@ M0 用 `npm.cmd install --save-exact` 冻结运行依赖，用 `npm.cmd install 
 | 1 | M1.1 | §4.2 / §5.5 / §6.1 C | DONE | Mode 1 两项通过，真实管道选主和代际重连、确定性租约裁决 | cbd851b | 真实用户令牌 |
 | 1 | M1.2 | §5.2 / §5.3 / §6.1 B–C | DONE | Job 夹具通过，去标记仍拦截，强杀后子孙全退 | e8d5703 | 真实用户令牌 |
 | 1 | M1.3 | §4.1–§4.3 / §5.2–§5.5 / §6.2 | DONE | 真实 MCP 只读 PONG；Mode 1 与 Job 共三项复验通过 | 912c98c | WindowsApps 0.171.0-alpha.13.2 |
-| 1 | M2.1 | §4.3 / §5.5 / §6.2 | TODO | — | — | — |
-| 1 | M2.2 | §4.3 / §5.1 / §5.3 | TODO | — | — | — |
-| 1 | M2.3 | §5.3 / §7.1–§7.2 | TODO | — | — | — |
+| 1 | M2.1 | §4.3 / §5.5 / §6.2 | DONE | SQLite 幂等与真实 junction 用例通过 | 8e6b9d7 | 普通桌面令牌 |
+| 1 | M2.2 | §4.3 / §5.1 / §5.3 | DONE | 审批提前返回、TTL/断连清理与重连归零用例通过 | 8e6b9d7 | 普通桌面令牌 |
+| 1 | M2.3 | §5.3 / §7.1–§7.2 | DONE | 原生租约、force_resume 和同构规则用例通过 | 8e6b9d7 | 普通桌面令牌 |
 | 1 | M3.1 | §3.1–§3.2 / §5.2–§5.5 / §7.1 | TODO | — | — | — |
 | 1 | M3.2 | §3.1–§3.2 / §5.1–§5.5 / §6.1 B / §7.1 | TODO | — | — | — |
 | 1 | M3.3 | §3.1–§3.2 / §5.1–§5.3 / §6.1 A / §7.1 | TODO | — | — | — |
