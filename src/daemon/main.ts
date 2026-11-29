@@ -1,15 +1,18 @@
-import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CodexAdapter } from '../adapters/codex.js';
-import type { NativeSession } from '../adapters/harness-adapter.js';
+import type { ApprovalDecision, Permission } from '../adapters/harness-adapter.js';
 import type { NativePipeConnection } from '../platform/windows.js';
 import { listenExclusive, restrictRuntimeDirectory } from '../platform/windows.js';
 import { WindowsJobs } from '../platform/windows-job.js';
-import { acceptControl, type Owner } from './control.js';
+import { acceptControl, type Caller, type Owner } from './control.js';
+import { errorResult, HubError, invalid } from './errors.js';
 import { endpointFor, Lifecycle, publishDiscovery, runtimeDirectory, type Discovery } from './lifecycle.js';
+import { Sessions, type Adapters } from './sessions.js';
+import { HubStore } from './store.js';
+import { Tasks } from './tasks.js';
 
 const { values } = parseArgs({ options: { runtime: { type: 'string' } } });
 const directory = runtimeDirectory(values.runtime);
@@ -17,63 +20,130 @@ restrictRuntimeDirectory(directory);
 const endpoint = endpointFor(directory);
 const configFile = path.join(directory, 'config.json');
 const config = existsSync(configFile)
-  ? JSON.parse(readFileSync(configFile, 'utf8')) as { idle_timeout_ms?: number; allowed_roots?: string[] }
+  ? JSON.parse(readFileSync(configFile, 'utf8')) as { idle_timeout_ms?: number; allowed_roots?: string[]; max_permission?: string }
   : {};
 const idleMs = Math.max(250, config.idle_timeout_ms ?? 30_000);
 const lifecycle = new Lifecycle(idleMs);
 const jobs = new WindowsJobs();
-const codex = new CodexAdapter(jobs);
-const sessions = new Map<string, { session: NativeSession; owner: Owner }>();
+const adapters: Adapters = { codex: new CodexAdapter(jobs) };
+let database: HubStore;
+let sessions: Sessions;
+let tasks: Tasks;
 let discovery: Discovery | undefined;
 let closing = false;
 let activeCalls = 0;
+const levels: Permission[] = ['read-only', 'manual-approval', 'allow-all'];
 
-function failure(code: string, message: string, next_action: string) {
-  return { error: { code, message, retryable: false, next_action } };
+function text(value: unknown, key: string): string {
+  if (typeof value !== 'string' || !value.trim()) return invalid('Expected nonempty ' + key);
+  return value;
+}
+
+function optionalText(value: unknown, key: string): string | undefined {
+  return value === undefined ? undefined : text(value, key);
+}
+
+function quantity(value: unknown, fallback: number, key: string, max: number): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > max) return invalid('Invalid ' + key);
+  return value;
+}
+
+function ids(value: unknown, key: string): string[] {
+  if (!Array.isArray(value) || !value.length || value.length > 64) return invalid('Expected a nonempty array of ' + key);
+  const result = value.map((id) => text(id, key));
+  if (new Set(result).size !== result.length) return invalid('Duplicate ' + key);
+  return result;
+}
+
+function permission(value: unknown): Permission {
+  if (!levels.includes(value as Permission)) return invalid('Invalid permission');
+  return value as Permission;
+}
+
+function harness(value: unknown): Caller {
+  if (value !== 'agy' && value !== 'dsh' && value !== 'codex') return invalid('Unknown harness');
+  return value;
+}
+
+function enabled(value: unknown, key: string): boolean {
+  if (value !== undefined && typeof value !== 'boolean') return invalid('Invalid ' + key);
+  return value === true;
+}
+
+async function route(owner: Owner, method: string, p: Record<string, unknown>): Promise<unknown> {
+  switch (method) {
+    case 'hub_list_harnesses': {
+      const modelsFor = p.include_models_for === undefined ? undefined : harness(p.include_models_for);
+      const result = await Promise.all(Object.entries(adapters).map(async ([name, adapter]) => {
+        try {
+          return { harness: name, ...await adapter.discover(modelsFor === name) };
+        } catch {
+          return { harness: name, online: false, capabilities: adapter.capabilities };
+        }
+      }));
+      return { harnesses: result };
+    }
+    case 'hub_list_sessions':
+      return { sessions: await sessions.list(harness(p.harness), quantity(p.limit, 25, 'limit', 100), optionalText(p.working_dir, 'working_dir')) };
+    case 'hub_open_session':
+      return sessions.open(owner, harness(p.harness), {
+        cwd: text(p.working_dir, 'working_dir'), nativeId: optionalText(p.session_id, 'session_id'),
+        alias: optionalText(p.alias, 'alias'), model: optionalText(p.model, 'model'), effort: optionalText(p.effort, 'effort'),
+        permission: p.permission === undefined ? 'read-only' : permission(p.permission),
+        force: enabled(p.force_resume, 'force_resume'), allowSameNew: enabled(p.allow_same_harness_new, 'allow_same_harness_new'),
+      });
+    case 'hub_send': {
+      if (p.mode !== undefined && p.mode !== 'sync' && p.mode !== 'async') return invalid('Invalid mode');
+      const budget = quantity(p.timeout_sec, 30, 'timeout_sec', 300) * 1000;
+      const chars = quantity(p.max_chars, 8000, 'max_chars', 500_000);
+      const targets = ids(p.session_ids, 'session_ids').map((id) => sessions.get(id, owner));
+      const taskIds = tasks.start(targets, text(p.prompt, 'prompt'));
+      const output = await tasks.wait(taskIds, p.mode === 'async' ? 0 : budget, chars);
+      return output.length === 1 ? output[0] : { tasks: output };
+    }
+    case 'hub_wait':
+      return { tasks: await tasks.wait(ids(p.task_ids, 'task_ids'), quantity(p.timeout_sec, 30, 'timeout_sec', 300) * 1000, quantity(p.max_chars, 8000, 'max_chars', 500_000)) };
+    case 'hub_policy_and_approve':
+      if (p.action === 'approve') {
+        if (p.session_id !== undefined || p.permission !== undefined || p.model !== undefined) return invalid('Approval fields and policy fields are mutually exclusive');
+        const decision = p.decision as ApprovalDecision;
+        if (!['allow_once', 'allow_session', 'deny'].includes(decision)) return invalid('Invalid decision');
+        tasks.approve(owner, text(p.approval_id, 'approval_id'), decision);
+        return { accepted: true };
+      }
+      if (p.action === 'set_policy') {
+        if (p.approval_id !== undefined || p.decision !== undefined || (p.permission === undefined && p.model === undefined)) return invalid('Expected policy fields only');
+        const id = text(p.session_id, 'session_id');
+        const session = sessions.get(id, owner);
+        if (tasks.busy(id)) throw new HubError('SESSION_BUSY', 'An active turn is using this policy', 'Wait or cancel the active turn');
+        return sessions.policy(session, p.permission === undefined ? session.native.permission : permission(p.permission), optionalText(p.model, 'model'));
+      }
+      return invalid('Invalid policy action');
+    case 'hub_control': {
+      const id = text(p.target_id, 'target_id');
+      if (p.action === 'cancel') await tasks.cancel(owner, id);
+      else if (p.action === 'close') await tasks.endSession(sessions.get(id, owner));
+      else return invalid('Invalid control action');
+      return { accepted: true };
+    }
+    default:
+      return invalid('Unknown tool');
+  }
 }
 
 async function call(owner: Owner, method: string, raw: unknown): Promise<unknown> {
-  const params = (raw ?? {}) as Record<string, unknown>;
   activeCalls++;
   try {
-    if (method === 'hub_list_harnesses') {
-      const result = await codex.discover(params.include_models_for === 'codex');
-      return { harnesses: [{ harness: 'codex', ...result }] };
+    if (raw !== undefined && (!raw || typeof raw !== 'object' || Array.isArray(raw))) return invalid('Expected named tool arguments');
+    const argumentsObject = (raw ?? {}) as Record<string, unknown>;
+    if (method === 'hub_send' || method === 'hub_open_session') {
+      const { request_id, ...payload } = argumentsObject;
+      return await database.once(method, optionalText(request_id, 'request_id'), { caller: owner.caller, nativeId: owner.nativeId, payload }, () => route(owner, method, payload));
     }
-    if (method === 'hub_open_session') {
-      if (params.harness !== 'codex' || (params.permission && params.permission !== 'read-only')) {
-        return failure('POLICY_UNENFORCEABLE', 'Expected read-only Codex', 'Open a read-only Codex session');
-      }
-      if (owner.caller === 'codex') return failure('USE_NATIVE_SUBAGENT', 'Same-harness session', 'Use the native subagent');
-      const input = params.working_dir;
-      if (typeof input !== 'string' || !/^[a-z]:[\\/]/i.test(input)) {
-        return failure('POLICY_UNENFORCEABLE', 'Expected a local absolute working directory', 'Select an allowed working directory');
-      }
-      const cwd = realpathSync.native(path.win32.resolve(input));
-      const roots = (config.allowed_roots ?? []).map((root) => realpathSync.native(root));
-      const allowed = roots.some((root) => {
-        const relative = path.win32.relative(root.toLowerCase(), cwd.toLowerCase());
-        return relative !== '..' && !relative.startsWith(`..${path.win32.sep}`) && !path.win32.isAbsolute(relative);
-      });
-      if (!allowed) return failure('POLICY_UNENFORCEABLE', 'Working directory is outside allowed_roots', 'Select an allowed working directory');
-      const session = await codex.open({
-        cwd, model: typeof params.model === 'string' ? params.model : undefined, permission: 'read-only',
-      });
-      const id = randomUUID();
-      sessions.set(id, { session, owner });
-      return { hub_session_id: id, native_session_id: session.nativeId, capabilities: codex.capabilities, model: session.model };
-    }
-    if (method === 'hub_send' && Array.isArray(params.session_ids)
-      && params.session_ids.length === 1 && typeof params.prompt === 'string') {
-      const item = sessions.get(params.session_ids[0]);
-      if (!item || item.owner !== owner) return failure('SESSION_BUSY', 'Session is unavailable', 'Open a session from this shim');
-      const text = await codex.startTurn(item.session, params.prompt);
-      return { status: 'completed', text };
-    }
-    return failure('POLICY_UNENFORCEABLE', 'Unsupported slice request', 'Use the published tool inputs');
+    return await route(owner, method, argumentsObject);
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Request failed';
-    return failure('WORKER_LOST', message, 'Check the local Codex runtime before retrying');
+    return errorResult(error);
   } finally {
     activeCalls--;
   }
@@ -88,7 +158,11 @@ const listener = listenExclusive(endpoint, (stream) => {
     classify: (pid) => jobs.classify(pid),
     call,
     disconnect(owner) {
-      for (const [id, item] of sessions) if (item.owner === owner) sessions.delete(id);
+      for (const item of sessions.active.values()) {
+        if (item.owner !== owner) continue;
+        activeCalls++;
+        void tasks.endSession(item).catch(() => {}).finally(() => activeCalls--);
+      }
     },
   });
 }, (error) => {
@@ -101,18 +175,32 @@ function shutdown(exitCode: number): void {
   closing = true;
   lifecycle.state = 'DRAINING';
   clearInterval(tick);
-  void Promise.allSettled([jobs.stopAll(), delay(200)]).then(([stop]) => {
+  const drain = async () => {
+    if (sessions) {
+      await Promise.race([
+        Promise.allSettled([...sessions.active.values()].map((session) => tasks.endSession(session))),
+        delay(2_000, undefined, { ref: false }),
+      ]);
+    }
+    await jobs.stopAll();
+  };
+  void Promise.allSettled([drain(), delay(200)]).then(([stop]) => {
     listener?.close();
     process.exitCode = stop.status === 'fulfilled' ? exitCode : 1;
   });
 }
 
 const tick = listener ? setInterval(() => {
-  if (lifecycle.tick(activeCalls > 0, (stream) => (stream as NativePipeConnection).destroy())) shutdown(0);
+  if (lifecycle.tick(activeCalls > 0 || tasks.active, (stream) => (stream as NativePipeConnection).destroy())) shutdown(0);
 }, 250) : undefined;
 
 if (listener) {
   try {
+    const maximum = config.max_permission === 'manual-approval' ? 'manual-approval' : 'allow-all';
+    if (config.max_permission !== undefined && config.max_permission !== maximum) throw new Error('Invalid max_permission');
+    database = new HubStore(path.join(directory, 'hub.db'));
+    sessions = new Sessions(adapters, database, config.allowed_roots ?? [], maximum);
+    tasks = new Tasks(database, (session) => sessions.close(session));
     discovery = publishDiscovery(directory, endpoint);
     process.once('SIGINT', () => shutdown(0));
     process.once('SIGTERM', () => shutdown(0));

@@ -6,7 +6,7 @@ import { spawnDetached, type NativePipeConnection } from '../platform/windows.js
 import { endpointFor, readDiscovery, type Discovery, type Lifecycle } from './lifecycle.js';
 
 export type Caller = 'agy' | 'dsh' | 'codex';
-export type Owner = { caller: Caller; nativeId?: string };
+export type Owner = { caller: Caller; nativeId?: string; disconnected?: boolean };
 type Frame = Record<string, unknown>;
 type Greeting = 'welcome' | 'nested' | 'draining' | 'stale' | 'denied';
 
@@ -59,7 +59,10 @@ export function acceptControl(
   stream.once('close', () => {
     clearTimeout(timer);
     lifecycle.leases.delete(stream);
-    if (owner) handlers.disconnect?.(owner);
+    if (owner) {
+      owner.disconnected = true;
+      handlers.disconnect?.(owner);
+    }
   });
   streamFrames(stream, (frame) => {
     if (peer !== 'host') {
@@ -90,6 +93,10 @@ export function acceptControl(
       return;
     }
     if (frame.type !== 'call' || typeof frame.method !== 'string' || typeof frame.id !== 'number') {
+      stream.destroy();
+      return;
+    }
+    if ((lifecycle.leases.get(stream) ?? 0) <= Date.now()) {
       stream.destroy();
       return;
     }

@@ -8,11 +8,11 @@ import type { InitializeParams } from './codex-protocol/InitializeParams.js';
 import type { AgentMessageDeltaNotification } from './codex-protocol/v2/AgentMessageDeltaNotification.js';
 import type { ThreadStartParams } from './codex-protocol/v2/ThreadStartParams.js';
 import type { TurnStartParams } from './codex-protocol/v2/TurnStartParams.js';
-import type { Capabilities, HarnessAdapter, NativeSession, OpenSession } from './harness-adapter.js';
+import { turnOutput, type Capabilities, type HarnessAdapter, type NativeHistory, type NativeSession, type OpenSession, type Permission, type TurnContext } from './harness-adapter.js';
 
 type Rpc = { id?: number | string; result?: unknown; method?: string; params?: unknown; error?: { code?: number } };
 type PendingRpc = { resolve(result: unknown): void; reject(error: Error): void };
-type ActiveTurn = PendingRpc & { text: string; finalText?: string; turnId?: string; timer: NodeJS.Timeout };
+type ActiveTurn = PendingRpc & { text: string; finalText?: string; turnId?: string; context: TurnContext };
 
 export function locateCodex(): string {
   const pathEntries = (process.env.Path ?? process.env.PATH ?? '').split(path.delimiter);
@@ -41,6 +41,8 @@ function mcpOverrides(): string[] {
 }
 
 export class CodexAdapter implements HarnessAdapter {
+  readonly storeIdentity = process.env.CODEX_HOME ?? path.join(homedir(), '.codex');
+  readonly streamEvents = turnOutput;
   readonly capabilities: Capabilities = {
     readOnlyStrength: 'enforced', resumeMode: 'native', occupancyTrust: 'reported', cancelGuarantee: 'protocol',
   };
@@ -60,34 +62,68 @@ export class CodexAdapter implements HarnessAdapter {
   }
 
   async open(options: OpenSession): Promise<NativeSession> {
-    if (options.permission !== 'read-only' || options.nativeId) throw new Error('Expected a fresh read-only Codex session');
     await this.ensureStarted();
+    const policy = options.permission === 'manual-approval' ? 'on-request' : 'never';
     const params: ThreadStartParams = {
-      cwd: options.cwd, model: options.model ?? null, sandbox: 'read-only', approvalPolicy: 'never',
+      cwd: options.cwd, model: options.model ?? null,
+      sandbox: options.permission === 'allow-all' ? 'workspace-write' : 'read-only', approvalPolicy: policy,
     };
-    const response = await this.request<{ thread: { id: string }; model: string }>('thread/start', params);
-    return { nativeId: response.thread.id, cwd: options.cwd, model: response.model, permission: options.permission };
+    const response = await this.request<{ thread: { id: string }; model: string }>(options.nativeId ? 'thread/resume' : 'thread/start',
+      options.nativeId ? { ...params, threadId: options.nativeId } : params);
+    return { nativeId: response.thread.id, cwd: options.cwd, model: response.model, effort: options.effort, permission: options.permission };
   }
 
-  async startTurn(session: NativeSession, prompt: string): Promise<string> {
+  async listSessions({ nativeId, cwd, limit }: { nativeId?: string; cwd?: string; limit: number }): Promise<NativeHistory[]> {
     await this.ensureStarted();
+    const { data } = await this.request<{
+      data: { id: string; cwd: string; name?: string; preview?: string; model?: string; status?: { type: string } }[];
+    }>('thread/list', { cwd, limit, includedThreadIds: nativeId ? [nativeId] : undefined });
+    return data.map((item) => ({
+      nativeId: item.id, cwd: item.cwd, title: item.name ?? item.preview, model: item.model,
+      active: item.status?.type !== 'notLoaded',
+    }));
+  }
+
+  async applyConfig(session: NativeSession, config: { permission: Permission; model?: string }): Promise<void> {
+    session.permission = config.permission;
+    if (config.model) session.model = config.model;
+  }
+
+  async close(session: NativeSession): Promise<void> {
+    if (!this.worker) return;
+    await this.request('thread/unsubscribe', { threadId: session.nativeId });
+  }
+
+  async cancel(session: NativeSession): Promise<void> {
+    const id = session.nativeId;
+    const turn = this.turns.get(id);
+    if (!turn?.turnId) return;
+    await this.request('turn/interrupt', { threadId: id, turnId: turn.turnId });
+  }
+
+  async startTurn(session: NativeSession, prompt: string, context: TurnContext): Promise<string> {
+    await this.ensureStarted();
+    context.signal.throwIfAborted();
     const id = session.nativeId;
     if (this.turns.has(id)) throw new Error('Codex thread is active');
+    const effort = session.effort ?? 'low';
+    if (!['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(effort)) throw new Error('Unknown Codex reasoning effort');
     const params: TurnStartParams = {
-      threadId: id, cwd: session.cwd, model: session.model ?? null, effort: 'low',
+      threadId: id, cwd: session.cwd, model: session.model ?? null, effort: effort as TurnStartParams['effort'],
       input: [{ type: 'text', text: prompt, text_elements: [] }],
-      approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      approvalPolicy: session.permission === 'manual-approval' ? 'on-request' : 'never',
+      sandboxPolicy: session.permission === 'allow-all' ? {
+        type: 'workspaceWrite', writableRoots: [session.cwd], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true,
+      } : { type: 'readOnly', networkAccess: false },
     };
     return new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        const turnId = this.turns.get(id)?.turnId;
-        if (turnId) void this.request('turn/interrupt', { threadId: id, turnId }).catch(() => {});
-        this.finishTurn(id, new Error('Codex turn timed out'));
-      }, 90_000);
-      this.turns.set(id, { text: '', timer, resolve: (result) => resolve(String(result)), reject });
+      this.turns.set(id, { text: '', context, resolve: (result) => resolve(String(result)), reject });
       void this.request<{ turn: { id: string } }>('turn/start', params).then(({ turn }) => {
         const active = this.turns.get(id);
-        if (active) active.turnId = turn.id;
+        if (active) {
+          active.turnId = turn.id;
+          if (context.signal.aborted) return this.cancel(session);
+        }
       }).catch((error: Error) => this.finishTurn(id, error));
     });
   }
@@ -130,12 +166,14 @@ export class CodexAdapter implements HarnessAdapter {
   }
 
   private workerLost(): void {
+    const worker = this.worker;
     this.worker = undefined;
     this.starting = undefined;
     const error = new Error('Codex app-server disconnected');
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
     for (const id of this.turns.keys()) this.finishTurn(id, error);
+    if (worker) void worker.stop().catch(() => {});
   }
 
   private output(frame: Record<string, unknown>): void {
@@ -165,7 +203,7 @@ export class CodexAdapter implements HarnessAdapter {
 
   private receive(frame: Rpc): void {
     if (frame.id !== undefined && frame.method) {
-      this.output({ id: frame.id, error: { code: -32601, message: 'Server request unavailable in read-only slice' } });
+      void this.handleServerRequest(frame).catch(() => this.workerLost());
       return;
     }
     if (typeof frame.id === 'number') {
@@ -192,9 +230,24 @@ export class CodexAdapter implements HarnessAdapter {
   private finishTurn(id: string, error?: Error): void {
     const turn = this.turns.get(id);
     if (!turn) return;
-    clearTimeout(turn.timer);
     this.turns.delete(id);
     if (error) turn.reject(error);
     else turn.resolve(turn.finalText ?? turn.text);
+  }
+
+  private async handleServerRequest(frame: Rpc): Promise<void> {
+    const params = frame.params as { threadId?: string; command?: string; reason?: string } | undefined;
+    const turn = params?.threadId && this.turns.get(params.threadId);
+    if (frame.method === 'item/commandExecution/requestApproval' || frame.method === 'item/fileChange/requestApproval') {
+      const summary = params?.command ?? params?.reason ?? 'Write to the Codex workspace';
+      const decision = turn ? await turn.context.requestApproval(summary.slice(0, 2_000)) : 'deny';
+      this.output({ id: frame.id, result: { decision: decision === 'deny' ? 'decline' : 'accept' } });
+      return;
+    }
+    if (frame.method === 'item/permissions/requestApproval') {
+      this.output({ id: frame.id, result: { permissions: {}, scope: 'turn' } });
+      return;
+    }
+    this.output({ id: frame.id, error: { code: -32601, message: 'Unsupported app-server request' } });
   }
 }

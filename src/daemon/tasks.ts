@@ -1,0 +1,197 @@
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import type { ApprovalDecision } from '../adapters/harness-adapter.js';
+import type { Owner } from './control.js';
+import { errorResult, HubError, invalid } from './errors.js';
+import type { HubSession } from './sessions.js';
+import type { HubStore } from './store.js';
+
+type Status = 'queued' | 'running' | 'pending_approval' | 'cancelling' | 'completed' | 'failed' | 'cancelled';
+type Snapshot = {
+  task_id: string; hub_session_id: string; status: Status; text?: string; truncated?: true;
+  approval_id?: string; expires_at?: string; action_summary?: string; next_action?: string;
+  error?: ReturnType<typeof errorResult>['error'];
+};
+type Approval = {
+  id: string; summary: string; expires: number; timer: NodeJS.Timeout; answer(decision: ApprovalDecision): void;
+};
+type Task = {
+  session: HubSession; snapshot: Snapshot; abort: AbortController; done: Promise<void>;
+  approval?: Approval; cancelling?: Promise<void>;
+};
+
+function terminal(status: Status): boolean {
+  return status === 'completed' || status === 'cancelled' || status === 'failed';
+}
+
+export class Tasks {
+  private readonly running = new Map<string, Task>();
+  private readonly bySession = new Map<string, Task>();
+  private readonly events = new EventEmitter().setMaxListeners(0);
+  private readonly preapproved = new WeakMap<HubSession, Set<string>>();
+
+  constructor(
+    private readonly store: HubStore,
+    private readonly release: (session: HubSession) => Promise<void>,
+    private readonly ttlMs = 600_000,
+    private readonly deadlineMs = 900_000,
+  ) {}
+
+  get active(): boolean {
+    return this.running.size !== 0;
+  }
+
+  busy(hubId: string): boolean {
+    return this.bySession.has(hubId);
+  }
+
+  start(sessions: HubSession[], prompt: string): string[] {
+    if (sessions.some(({ hubId }) => this.busy(hubId))) {
+      throw new HubError('SESSION_BUSY', 'A session has a running task', 'Wait for the active task');
+    }
+    return sessions.map((session) => {
+      const snapshot: Snapshot = { task_id: randomUUID(), hub_session_id: session.hubId, status: 'queued' };
+      const task: Task = { session, snapshot, abort: new AbortController(), done: Promise.resolve() };
+      this.running.set(snapshot.task_id, task);
+      this.bySession.set(session.hubId, task);
+      this.change(task, 'queued');
+      task.done = this.run(task, prompt);
+      return snapshot.task_id;
+    });
+  }
+
+  async wait(ids: string[], budgetMs: number, maxChars: number): Promise<Snapshot[]> {
+    const end = Date.now() + budgetMs;
+    while (true) {
+      const all = ids.map((id) => this.snapshot(id, maxChars));
+      const remaining = end - Date.now();
+      if (remaining <= 0 || all.some(({ status }) => status === 'pending_approval') || all.every(({ status }) => terminal(status))) {
+        return all;
+      }
+      await new Promise<void>((resolve) => {
+        const wake = () => {
+          clearTimeout(timer);
+          this.events.off('change', wake);
+          resolve();
+        };
+        const timer = setTimeout(wake, remaining);
+        this.events.once('change', wake);
+      });
+    }
+  }
+
+  approve(owner: Owner, id: string, decision: ApprovalDecision): void {
+    const task = [...this.running.values()].find((candidate) => candidate.approval?.id === id);
+    if (!task || task.session.owner !== owner || !task.approval || task.approval.expires <= Date.now()) {
+      throw new HubError('APPROVAL_EXPIRED', 'Approval is no longer available to this shim', 'Read the task snapshot');
+    }
+    if (decision === 'allow_session') {
+      let approvals = this.preapproved.get(task.session);
+      if (!approvals) this.preapproved.set(task.session, approvals = new Set());
+      approvals.add(task.approval.summary);
+    }
+    this.settle(task, decision);
+    this.change(task, 'running');
+  }
+
+  async cancel(owner: Owner, id: string): Promise<void> {
+    const task = this.running.get(id);
+    if (task?.session.owner !== owner) return invalid('Task is unavailable to this shim');
+    await this.cancelTask(task, false);
+  }
+
+  async endSession(session: HubSession): Promise<void> {
+    const task = this.bySession.get(session.hubId);
+    if (task) await this.cancelTask(task, false);
+    await this.release(session);
+  }
+
+  private async run(task: Task, prompt: string): Promise<void> {
+    const { session, snapshot } = task;
+    const started = Date.now();
+    const deadline = setTimeout(() => void this.cancelTask(task, true).catch(() => {}), this.deadlineMs);
+    let text = '';
+    try {
+      this.change(task, 'running');
+      const turn = session.adapter.startTurn(session.native, prompt, {
+        signal: task.abort.signal, requestApproval: (summary) => this.requestApproval(task, summary),
+      });
+      for await (const chunk of session.adapter.streamEvents(turn)) text += chunk;
+      this.change(task, task.abort.signal.aborted ? 'cancelled' : 'completed', { text });
+    } catch (error) {
+      this.change(task, task.abort.signal.aborted ? 'cancelled' : 'failed', { ...errorResult(error), text });
+    } finally {
+      clearTimeout(deadline);
+      this.settle(task, 'deny');
+      this.store.recordConversation({
+        taskId: snapshot.task_id, hubId: session.hubId, harness: session.harness, model: session.native.model,
+        nativeId: session.native.nativeId, cwd: session.native.cwd, prompt, reply: text,
+        status: snapshot.status, started, elapsed: Date.now() - started,
+      });
+      this.bySession.delete(session.hubId);
+      this.running.delete(snapshot.task_id);
+    }
+  }
+
+  private requestApproval(task: Task, summary: string): Promise<ApprovalDecision> {
+    if (task.abort.signal.aborted || task.session.native.permission === 'read-only' || task.approval) return Promise.resolve('deny');
+    if (task.session.native.permission === 'allow-all' || this.preapproved.get(task.session)?.has(summary)) return Promise.resolve('allow_once');
+    return new Promise((answer) => {
+      const id = randomUUID();
+      const expires = Date.now() + this.ttlMs;
+      const timer = setTimeout(() => void this.cancelTask(task, true).catch(() => {}), this.ttlMs);
+      task.approval = { id, summary, expires, timer, answer };
+      this.change(task, 'pending_approval', {
+        approval_id: id, expires_at: new Date(expires).toISOString(), action_summary: summary,
+        next_action: 'Call hub_policy_and_approve with approve, then hub_wait. Do not resend the prompt.',
+      });
+    });
+  }
+
+  private settle(task: Task, decision: ApprovalDecision): void {
+    if (!task.approval) return;
+    const { timer, answer } = task.approval;
+    task.approval = undefined;
+    clearTimeout(timer);
+    delete task.snapshot.approval_id;
+    delete task.snapshot.expires_at;
+    delete task.snapshot.action_summary;
+    delete task.snapshot.next_action;
+    answer(decision);
+  }
+
+  private cancelTask(task: Task, close: boolean): Promise<void> {
+    task.cancelling ??= this.cancelOnce(task, close);
+    return task.cancelling;
+  }
+
+  private async cancelOnce(task: Task, close: boolean): Promise<void> {
+    if (terminal(task.snapshot.status)) return;
+    this.settle(task, 'deny');
+    this.change(task, 'cancelling');
+    task.abort.abort();
+    await task.session.adapter.cancel(task.session.native);
+    await task.done;
+    if (close) await this.release(task.session);
+  }
+
+  private change(task: Task, status: Status, extra?: Partial<Snapshot>): void {
+    Object.assign(task.snapshot, extra, { status });
+    this.store.saveSnapshot(task.snapshot.task_id, task.snapshot);
+    this.events.emit('change');
+  }
+
+  private snapshot(id: string, maxChars: number): Snapshot {
+    const task = this.running.get(id);
+    const saved = this.store.readSnapshot(id) as Snapshot | undefined;
+    const snapshot = task?.snapshot ?? saved;
+    if (!snapshot) return invalid('Unknown task_id');
+    if (!task && !terminal(snapshot.status)) {
+      const failure = errorResult(new HubError('OUTCOME_UNKNOWN', 'The task ended without a confirmed result', 'Inspect native history before retrying'));
+      return { task_id: id, hub_session_id: snapshot.hub_session_id, status: 'failed', ...failure };
+    }
+    if (!snapshot.text) return { ...snapshot };
+    const characters = Array.from(snapshot.text);
+    return characters.length > maxChars ? { ...snapshot, text: characters.slice(0, maxChars).join(''), truncated: true } : { ...snapshot };
+  }
+}
