@@ -8,7 +8,11 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { endpointFor, readDiscovery, runtimeDirectory } from '../src/daemon/lifecycle.js';
 
-assert.deepEqual(process.argv.slice(2), ['--slice', 'codex'], 'Use --slice codex');
+const [mode, selected] = process.argv.slice(2);
+assert.ok(
+  (mode === '--slice' && selected === 'codex') || (mode === '--discover' && ['codex', 'agy', 'dsh'].includes(selected)),
+  'Use --slice codex or --discover <harness>',
+);
 const runtime = runtimeDirectory(mkdtempSync(path.join(tmpdir(), 'mhh-smoke-')));
 const work = runtimeDirectory(path.join(runtime, 'work'));
 writeFileSync(path.join(runtime, 'config.json'), JSON.stringify({
@@ -40,16 +44,28 @@ try {
   await client.connect(transport);
   const listed = await client.listTools();
   assert.ok(listed.tools.some(({ name }) => name === 'hub_send'));
-  const discovered = await call('hub_list_harnesses', { include_models_for: 'codex' });
-  const codex = discovered.harnesses.find((entry: { harness: string }) => entry.harness === 'codex');
-  assert.equal(codex.capabilities.readOnlyStrength, 'enforced');
-  assert.ok(codex.models.some((entry: { model: string }) => entry.model === 'gpt-6.2-sol'));
-  const session = await call('hub_open_session', { harness: 'codex', working_dir: work, model: 'gpt-6.2-sol' });
-  assert.ok(session.hub_session_id && session.native_session_id);
-  const reply = await call('hub_send', { session_ids: [session.hub_session_id], prompt: 'Reply with exactly one word: PONG' }, 105_000);
-  assert.equal(reply.status, 'completed');
-  assert.equal(reply.text.trim(), 'PONG');
-  console.log('Codex read-only MCP slice returned PONG');
+  const discovered = await call('hub_list_harnesses', { include_models_for: selected });
+  const harness = discovered.harnesses.find((entry: { harness: string }) => entry.harness === selected);
+  assert.ok(harness?.online, `${selected} discovery did not come online`);
+  assert.ok(harness.models?.length, `${selected} returned no models`);
+  if (mode === '--discover') {
+    const history = await call('hub_list_sessions', { harness: selected, limit: 25 });
+    assert.ok(history.sessions.length > 0, `${selected} returned no native history`);
+    assert.ok(history.sessions.every((row: { native_session_id: string; occupied: unknown }) =>
+      typeof row.native_session_id === 'string' && typeof row.occupied === 'boolean'));
+    console.log(`${selected}: models=${harness.models.length}, native history=${history.sessions.length}`);
+  } else {
+    assert.equal(harness.capabilities.readOnlyStrength, 'enforced');
+    assert.ok(harness.models.some((entry: { model: string }) => entry.model === 'gpt-6.2-sol'));
+    const session = await call('hub_open_session', { harness: 'codex', working_dir: work, model: 'gpt-6.2-sol' });
+    assert.ok(session.hub_session_id && session.native_session_id);
+    const initial = await call('hub_send', { session_ids: [session.hub_session_id], prompt: 'Reply with exactly one word: PONG' });
+    const reply = initial.status === 'completed' ? initial
+      : (await call('hub_wait', { task_ids: [initial.task_id], timeout_sec: 90 }, 105_000)).tasks[0];
+    assert.equal(reply.status, 'completed');
+    assert.equal(reply.text.trim(), 'PONG');
+    console.log('Codex read-only MCP slice returned PONG');
+  }
 } finally {
   await client.close();
   const discovery = readDiscovery(runtime, endpointFor(runtime));
