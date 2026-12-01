@@ -3,3 +3,4 @@
 *.tsbuildinfo
 .env
 .multi-harness-hub/
+/docs/
