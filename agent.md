@@ -2,8 +2,8 @@
 
 `MultiHarnessHub` connects native harnesses through one local MCP server, `multi-harness-hub`. On Linux, use Codex, Antigravity or Claude Code as the primary host and delegate to `agy` or `codex`. On Windows, `agy`, `codex` and `dsh` can each host the server or accept delegated work.
 
-- **Build**: TypeScript / Node `>=26.13.1 <27`, compiled to `dist/`. See the [Linux installation guide](LINUX.md) for host setup.
-- **Runtime dir**: `~/.multi-harness-hub/` (`config.json`, `daemon.json`, `hub.db`, `exports/`)
+- **Build**. Use Node `>=26.13.1 <27`. Host setup is in the [Linux README section](README.md#local-setup-on-linux) and the [Windows 11 README section](README.md#local-setup-on-windows-11).
+- **Runtime directory**. The default is `~/.multi-harness-hub/` on Linux and `%USERPROFILE%\.multi-harness-hub\` on Windows. It contains `config.json`, `daemon.json`, `hub.db` and `exports/`.
 - **Lifecycle (Mode 1)**: The shim starts or reuses a shared daemon via a same-user Unix socket on Linux or a user-ACL named pipe on Windows. Managed workers receive an empty tool list if they attempt to connect back to the Hub.
 
 ---
@@ -50,6 +50,7 @@ Settings (`working_dir`, `model`, `effort`, `permission`) are **sticky on the Hu
   - `SESSION_BUSY` on external GUI history: confirm the user is not actively typing in that Desktop tab before passing `force_resume: true`.
   - `OUTCOME_UNKNOWN`: inspect `hub_list_sessions` / native history before retrying — do not blindly re-submit mutating prompts.
 - **Permissions**: Start in `read-only` for research/review. Escalate (`manual-approval` or `allow-all`) only when edits/writes are authorized by the user; elevated permissions reset to `read-only` across reconnects.
+  - For tasks requiring enforced read-only access, select a worker with `readOnlyStrength: "enforced"`. Codex reports it on both platforms and DSH reports it on Windows. Antigravity reports `best-effort`.
 
 ---
 
