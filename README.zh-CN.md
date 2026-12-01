@@ -122,4 +122,4 @@ npm.cmd run smoke:p2                             # Web 只读面板端到端 HTT
 - `src/platform/` — Windows 命名管道 ACL、Mutex 选主与 Win32 Job Object 监管
 - `src/web/` — 独立鉴权纯只读 Web 观察面板
 - `agent.md` — 面向 AI Agent 的精简操作手册
-- `docs/` — 架构设计报告与 Phase 1–2 实施/验收记录
+- `docs/` — 本地架构设计报告与 Phase 1–2 实施/验收记录，由 Git 忽略

@@ -122,4 +122,4 @@ npm.cmd run smoke:p2                             # Read-only Web panel HTTP smok
 - `src/platform/` — Windows Named Pipe ACLs, Mutex election, and Win32 Job Object supervision
 - `src/web/` — Authenticated read-only local observer panel
 - `agent.md` — Concise operational instructions for AI agents using the hub
-- `docs/` — Architecture report and Phase 1–2 SOP & acceptance records
+- `docs/` — Local, Git-ignored architecture report and Phase 1–2 SOP & acceptance records
