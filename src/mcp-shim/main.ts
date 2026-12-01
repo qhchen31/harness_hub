@@ -3,7 +3,8 @@ import { parseArgs } from 'node:util';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { connectMode1, type Caller, type ControlClient } from '../daemon/control.js';
+import { connectMode1, type ControlClient } from '../daemon/control.js';
+import { harnesses, isCaller, type Caller } from '../adapters/registry.js';
 import { errorResult, HubError } from '../daemon/errors.js';
 import { runtimeDirectory } from '../daemon/lifecycle.js';
 import { tools } from './tools.js';
@@ -16,7 +17,10 @@ const { values } = parseArgs({
   },
 });
 function hostCaller(caller: string | undefined): Caller {
-  if (caller !== 'agy' && caller !== 'dsh' && caller !== 'codex') throw new Error('Use --caller agy, dsh, or codex');
+  if (!isCaller(caller)) {
+    const callers = process.platform === 'linux' ? [...harnesses, 'claude'] : harnesses;
+    throw new Error(`Use --caller with one of ${callers.join(', ')}`);
+  }
   return caller;
 }
 

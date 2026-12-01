@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { connectMode1 } from '../src/daemon/control.js';
 import { endpointFor, readDiscovery, runtimeDirectory } from '../src/daemon/lifecycle.js';
 import { HubStore } from '../src/daemon/store.js';
+import { harnesses } from '../src/adapters/registry.js';
 
 const visual = process.argv.slice(2).includes('--visual');
 const runtime = runtimeDirectory(mkdtempSync(path.join(tmpdir(), 'mhh-panel-')));
@@ -60,7 +61,7 @@ try {
   const status = await query('/api/status');
   assert.equal(status.status, 200);
   const summary = await status.json() as { harnesses: { harness: string }[] };
-  assert.deepEqual(summary.harnesses.map(({ harness }) => harness).sort(), ['agy', 'codex', 'dsh']);
+  assert.deepEqual(summary.harnesses.map(({ harness }) => harness).sort(), [...harnesses].sort());
   const conversations = await query(`/api/conversations?session=${hubId}`);
   assert.equal(conversations.status, 200);
   const feed = await conversations.json() as { conversations: { prompt: string; reply: string; recovery: Record<string, string> }[] };
@@ -83,10 +84,13 @@ try {
   console.log('Phase 2 HTTP smoke passed: CLI login, status, text feed, recovery, JSONL and Markdown');
   if (visual) {
     const code = newCode().token;
-    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Set-Clipboard -Value ([Console]::In.ReadToEnd())'], {
-      input: code, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'],
-    });
-    console.log(`Visual check: ${origin} (fixture login code is on the clipboard; press Enter here when finished)`);
+    const clipboard = process.platform === 'win32'
+      ? [['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', 'Set-Clipboard -Value ([Console]::In.ReadToEnd())']]
+      : [['wl-copy'], ['xclip', '-selection', 'clipboard']];
+    const copied = clipboard.some(([command, ...args]) => spawnSync(command, args, {
+      input: code, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'], timeout: 2_000,
+    }).status === 0);
+    console.log(`Visual check: ${origin} (fixture login code ${copied ? 'is on the clipboard' : code}; press Enter here when finished)`);
     const finish = new AbortController();
     process.stdin.resume();
     process.stdin.once('data', () => finish.abort());

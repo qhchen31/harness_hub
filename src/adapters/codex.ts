@@ -3,12 +3,13 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import type { WindowsJobs, WindowsWorker } from '../platform/windows-job.js';
+import type { WorkerSupervisor, WorkerProcess } from '../platform/index.js';
+import { isExecutable, pathExecutables } from '../platform/executables.js';
 import type { InitializeParams } from './codex-protocol/InitializeParams.js';
 import type { AgentMessageDeltaNotification } from './codex-protocol/v2/AgentMessageDeltaNotification.js';
 import type { ThreadStartParams } from './codex-protocol/v2/ThreadStartParams.js';
 import type { TurnStartParams } from './codex-protocol/v2/TurnStartParams.js';
-import { powershellLiteral, turnOutput, type Capabilities, type HarnessAdapter, type NativeHistory, type NativeSession, type OpenSession, type Permission, type TurnContext } from './harness-adapter.js';
+import { shellLiteral, turnOutput, type Capabilities, type HarnessAdapter, type NativeHistory, type NativeSession, type OpenSession, type Permission, type TurnContext } from './harness-adapter.js';
 
 type Rpc = { id?: number | string; result?: unknown; method?: string; params?: unknown; error?: { code?: number } };
 type PendingRpc = { resolve(result: unknown): void; reject(error: Error): void };
@@ -44,7 +45,9 @@ function scannedCodex(): string[] {
 }
 
 function compatibleCodex(executable: string): boolean {
-  if (!path.isAbsolute(executable) || !desktopExe.test(executable) || !existsSync(executable)) return false;
+  if (process.platform === 'win32') {
+    if (!path.isAbsolute(executable) || !desktopExe.test(executable) || !existsSync(executable)) return false;
+  } else if (!isExecutable(executable)) return false;
   try {
     const version = execFileSync(executable, ['--version'], {
       encoding: 'utf8', windowsHide: true, timeout: 4_000, stdio: ['ignore', 'pipe', 'ignore'],
@@ -60,6 +63,11 @@ export function locateCodex(configured?: string): string {
   if (override !== undefined) {
     if (compatibleCodex(override)) return override;
     throw new Error('Configured Codex executable is unavailable or outside the supported 0.171.x protocol line');
+  }
+  if (process.platform === 'linux') {
+    const discovered = [...pathExecutables('codex'), '/usr/lib/chatgpt/resources/codex'].find(compatibleCodex);
+    if (discovered) return discovered;
+    throw new Error('No compatible Linux Codex executable found (expected protocol line 0.171.x)');
   }
   const pathEntries = (process.env.Path ?? process.env.PATH ?? '').split(path.delimiter);
   const discovered = registeredCodex().find(compatibleCodex)
@@ -87,20 +95,22 @@ export class CodexAdapter implements HarnessAdapter {
   readonly capabilities: Capabilities = {
     readOnlyStrength: 'enforced', resumeMode: 'native', occupancyTrust: 'reported', cancelGuarantee: 'protocol',
   };
-  private worker?: WindowsWorker;
+  private worker?: WorkerProcess;
+  private resolvedExecutable?: string;
   private starting?: Promise<void>;
   private sequence = 0;
   private readonly pending = new Map<number, PendingRpc>();
   private readonly turns = new Map<string, ActiveTurn>();
 
-  constructor(private readonly jobs: WindowsJobs, private readonly executable?: string) {}
+  constructor(private readonly jobs: WorkerSupervisor, private readonly executable?: string) {}
 
   get online(): boolean {
     return Boolean(this.worker && !this.worker.stopping && !this.worker.exited);
   }
 
   recoveryCommand(nativeId: string, cwd: string): string {
-    return `codex resume --cd ${powershellLiteral(cwd)} ${powershellLiteral(nativeId)}`;
+    const executable = process.platform === 'linux' ? this.resolvedExecutable ?? process.env.MHH_CODEX_EXE ?? this.executable : undefined;
+    return `${executable ? shellLiteral(executable) : 'codex'} resume --cd ${shellLiteral(cwd)} ${shellLiteral(nativeId)}`;
   }
 
   async discover(includeModels: boolean) {
@@ -197,6 +207,7 @@ export class CodexAdapter implements HarnessAdapter {
 
   private async initialize(): Promise<void> {
     const executable = locateCodex(this.executable);
+    this.resolvedExecutable = executable;
     const worker = this.jobs.spawn(executable, ['app-server', ...mcpOverrides()]);
     this.worker = worker;
     const input = createInterface({ input: worker.stdout, crlfDelay: Infinity });
@@ -225,7 +236,7 @@ export class CodexAdapter implements HarnessAdapter {
     }
   }
 
-  private workerLost(worker: WindowsWorker): void {
+  private workerLost(worker: WorkerProcess): void {
     if (this.worker !== worker) return;
     this.worker = undefined;
     this.starting = undefined;
@@ -261,7 +272,7 @@ export class CodexAdapter implements HarnessAdapter {
     });
   }
 
-  private receive(frame: Rpc, worker: WindowsWorker): void {
+  private receive(frame: Rpc, worker: WorkerProcess): void {
     if (frame.id !== undefined && frame.method) {
       void this.handleServerRequest(frame, worker).catch(() => this.workerLost(worker));
       return;
@@ -295,7 +306,7 @@ export class CodexAdapter implements HarnessAdapter {
     else turn.resolve(turn.finalText ?? turn.text);
   }
 
-  private async handleServerRequest(frame: Rpc, worker: WindowsWorker): Promise<void> {
+  private async handleServerRequest(frame: Rpc, worker: WorkerProcess): Promise<void> {
     const params = frame.params as { threadId?: string; command?: string; reason?: string } | undefined;
     const turn = params?.threadId && this.turns.get(params.threadId);
     if (frame.method === 'item/commandExecution/requestApproval' || frame.method === 'item/fileChange/requestApproval') {

@@ -4,13 +4,10 @@ import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CodexAdapter } from '../adapters/codex.js';
 import { AgyAcpAdapter } from '../adapters/agy.js';
-import { DshAcpAdapter } from '../adapters/dsh.js';
-import { removeOrphanedDshPatches } from '../adapters/dsh-patch.js';
 import type { ApprovalDecision, Permission } from '../adapters/harness-adapter.js';
-import type { NativePipeConnection } from '../platform/windows.js';
-import { listenExclusive, restrictRuntimeDirectory } from '../platform/windows.js';
-import { WindowsJobs } from '../platform/windows-job.js';
-import { acceptControl, type Caller, type Owner } from './control.js';
+import { isHarness, type Harness } from '../adapters/registry.js';
+import { platform, type Peer } from '../platform/index.js';
+import { acceptControl, type Owner } from './control.js';
 import { errorResult, HubError, invalid } from './errors.js';
 import { endpointFor, Lifecycle, publishDiscovery, runtimeDirectory, type Discovery } from './lifecycle.js';
 import { Sessions, type Adapters } from './sessions.js';
@@ -20,20 +17,24 @@ import { removeExpiredExports, retentionMs, startWeb, type WebDisplay } from '..
 
 const { values } = parseArgs({ options: { runtime: { type: 'string' } } });
 const directory = runtimeDirectory(values.runtime);
-restrictRuntimeDirectory(directory);
+platform.restrictRuntimeDirectory(directory);
 const endpoint = endpointFor(directory);
 const configFile = path.join(directory, 'config.json');
 const config = existsSync(configFile)
   ? JSON.parse(readFileSync(configFile, 'utf8')) as {
-    idle_timeout_ms?: number; allowed_roots?: string[]; max_permission?: string; web_port?: number; codex_exe?: string;
+    idle_timeout_ms?: number; allowed_roots?: string[]; max_permission?: string; web_port?: number; codex_exe?: string; agy_exe?: string;
   }
   : {};
 const idleMs = Math.max(250, config.idle_timeout_ms ?? 30_000);
 const lifecycle = new Lifecycle(idleMs);
-const jobs = new WindowsJobs();
+const jobs = platform.createSupervisor();
 const adapters: Adapters = {
-  codex: new CodexAdapter(jobs, config.codex_exe), agy: new AgyAcpAdapter(jobs, directory), dsh: new DshAcpAdapter(jobs, directory),
+  codex: new CodexAdapter(jobs, config.codex_exe), agy: new AgyAcpAdapter(jobs, directory, config.agy_exe),
 };
+if (process.platform === 'win32') {
+  const { DshAcpAdapter } = await import('../adapters/dsh.js');
+  adapters.dsh = new DshAcpAdapter(jobs, directory);
+}
 let database: HubStore;
 let sessions: Sessions;
 let tasks: Tasks;
@@ -71,8 +72,8 @@ function permission(value: unknown): Permission {
   return value as Permission;
 }
 
-function harness(value: unknown): Caller {
-  if (value !== 'agy' && value !== 'dsh' && value !== 'codex') return invalid('Unknown harness');
+function harness(value: unknown): Harness {
+  if (!isHarness(value)) return invalid('Unknown harness on this platform');
   return value;
 }
 
@@ -174,7 +175,7 @@ async function call(owner: Owner, method: string, raw: unknown): Promise<unknown
   }
 }
 
-const listener = listenExclusive(endpoint, (stream) => {
+const listener = await platform.listenExclusive(endpoint, (stream) => {
   if (!discovery) {
     stream.destroy();
     return;
@@ -219,12 +220,15 @@ function shutdown(exitCode: number): void {
 }
 
 const tick = listener ? setInterval(() => {
-  if (lifecycle.tick(activeCalls > 0 || tasks.active, (stream) => (stream as NativePipeConnection).destroy())) shutdown(0);
+  if (lifecycle.tick(activeCalls > 0 || Boolean(tasks?.active), (stream) => (stream as Peer).destroy())) shutdown(0);
 }, 250) : undefined;
 
 if (listener) {
   try {
-    removeOrphanedDshPatches(directory);
+    if (process.platform === 'win32') {
+      const { removeOrphanedDshPatches } = await import('../adapters/dsh-patch.js');
+      removeOrphanedDshPatches(directory);
+    }
     const maximum = config.max_permission === 'manual-approval' ? 'manual-approval' : 'allow-all';
     if (config.max_permission !== undefined && config.max_permission !== maximum) throw new Error('Invalid max_permission');
     database = new HubStore(path.join(directory, 'hub.db'));
@@ -238,7 +242,7 @@ if (listener) {
         port, exportDirectory, status: readStatus,
         conversations: (limit, hubId) => database.conversations(limit, hubId),
         recovery: (entry) => {
-          const adapter = adapters[entry.harness as Caller];
+          const adapter = isHarness(entry.harness) ? adapters[entry.harness] : undefined;
           const command = adapter?.recoveryCommand?.(entry.native_id, entry.cwd);
           if (command) return { native_id: entry.native_id, cwd: entry.cwd, command };
         },

@@ -1,6 +1,6 @@
 import { Readable, Writable } from 'node:stream';
 import { ClientApp, ndJsonStream, type ClientConnection } from '@agentclientprotocol/sdk/unstable';
-import type { WindowsWorker } from '../platform/windows-job.js';
+import type { WorkerProcess } from '../platform/index.js';
 import { turnOutput, type ApprovalDecision, type Capabilities, type HarnessAdapter, type NativeHistory, type NativeSession, type OpenSession, type Permission, type TurnContext } from './harness-adapter.js';
 
 type ConfigOption = { id: string; category?: string; currentValue?: string; options?: unknown[] };
@@ -8,7 +8,7 @@ type AcpSession = { sessionId?: string; configOptions?: ConfigOption[] };
 type History = { sessionId: string; cwd: string; title?: string; runState?: string; _meta?: Record<string, unknown> };
 type ToolEntry = { title: string; input: unknown };
 type ActiveTurn = { text: string; context: TurnContext; tools: Map<string, ToolEntry> };
-type Slot = { connection: ClientConnection; worker: WindowsWorker };
+type Slot = { connection: ClientConnection; worker: WorkerProcess };
 type AcpSessionState = { slot: Slot; options: ConfigOption[]; native: NativeSession };
 
 export abstract class GenericAcpAdapter implements HarnessAdapter {
@@ -22,11 +22,13 @@ export abstract class GenericAcpAdapter implements HarnessAdapter {
 
   constructor(private readonly discoveryDirectory: string) {}
 
-  protected abstract launch(writable: boolean): WindowsWorker;
+  protected abstract launch(writable: boolean, cwd?: string): WorkerProcess;
   protected abstract writableSlot(permission: Permission): boolean;
   protected abstract occupied(item: History): boolean | 'unknown';
   protected abstract policy(slot: Slot, id: string, options: ConfigOption[], permission: Permission): Promise<void>;
   protected readonly resumeMethod: 'session/resume' | 'session/load' = 'session/resume';
+
+  protected workerDirectory(_cwd: string): string | undefined { return undefined; }
 
   get online(): boolean {
     return this.ready.size > 0;
@@ -77,7 +79,7 @@ export abstract class GenericAcpAdapter implements HarnessAdapter {
   }
 
   async open(options: OpenSession): Promise<NativeSession> {
-    const slot = await this.getSlot(this.writableSlot(options.permission));
+    const slot = await this.getSlot(this.writableSlot(options.permission), options.cwd);
     const result = await this.request<AcpSession>(slot, options.nativeId ? this.resumeMethod : 'session/new', {
       sessionId: options.nativeId, cwd: options.rawCwd ?? options.cwd, mcpServers: [],
     });
@@ -190,17 +192,18 @@ export abstract class GenericAcpAdapter implements HarnessAdapter {
     return state;
   }
 
-  private async getSlot(writable: boolean): Promise<Slot> {
-    const name = writable ? 'writable' : 'read-only';
+  private async getSlot(writable: boolean, cwd = this.discoveryDirectory): Promise<Slot> {
+    const workerCwd = this.workerDirectory(cwd);
+    const name = JSON.stringify([writable, workerCwd]);
     const current = this.slots.get(name);
     if (current) {
       const slot = await current;
       if (!slot.worker.stopping && !slot.connection.signal.aborted) return slot;
       await slot.worker.stop();
       if (this.slots.get(name) === current) this.slots.delete(name);
-      return this.getSlot(writable);
+      return this.getSlot(writable, cwd);
     }
-    const start = this.initialize(writable).then((slot) => {
+    const start = this.initialize(writable, workerCwd).then((slot) => {
       void slot.connection.closed.then(async () => {
         this.ready.delete(slot);
         for (const [id, session] of this.sessions) if (session.slot === slot) this.sessions.delete(id);
@@ -216,8 +219,8 @@ export abstract class GenericAcpAdapter implements HarnessAdapter {
     return start;
   }
 
-  private async initialize(writable: boolean): Promise<Slot> {
-    const worker = this.launch(writable);
+  private async initialize(writable: boolean, cwd: string | undefined): Promise<Slot> {
+    const worker = this.launch(writable, cwd);
     const app = new ClientApp();
     app.onRequest('session/request_permission', async ({ params: parameters }) => {
       const turn = this.turns.get(parameters.sessionId);

@@ -2,7 +2,7 @@
 
 [中文说明 (README.zh-CN.md)](./README.zh-CN.md) | [Agent Usage Guide (agent.md)](./agent.md)
 
-**MultiHarnessHub** is a lightweight, local-only collaboration hub for Windows that lets multiple AI coding assistants—**Google Antigravity (`agy`)**, **OpenAI Codex (`codex`)**, and **DeepSeek Harness (`dsh`)**—talk to each other safely and efficiently without wiring bespoke scripts between every pair of tools.
+**MultiHarnessHub** is a lightweight, local-only collaboration hub for Linux and Windows. It connects **Google Antigravity (`agy`)** and **OpenAI Codex (`codex`)** on both platforms, plus **DeepSeek Harness (`dsh`)** on Windows. On Linux, **Claude Code** can also connect as an MCP host and delegate to Codex or Antigravity.
 
 ---
 
@@ -19,17 +19,28 @@ If you use more than one AI coding assistant on the same computer, connecting th
 
 ## What Is Implemented
 
-- **Dynamic Orchestrator-Worker**: Any connected assistant (`agy`, `codex`, or `dsh`) can act as the lead assistant and delegate tasks to the others—either one-to-one or in **parallel broadcast**.
+- **Dynamic Orchestrator-Worker**: A connected MCP host can delegate to the native workers available on its platform, either one-to-one or in **parallel broadcast**.
 - **Native Session Discovery & Resume**: Browse existing historical conversations from each app (`hub_list_sessions`), resume them directly, and keep new turns saved in each app's own history so you can inspect or take over in the desktop GUI later.
 - **Warm On-Demand Background Service (Mode 1)**: Starts automatically when your first assistant connects, stays warm so follow-up questions avoid repeated cold starts, and shuts down cleanly after idle timeout when all assistants disconnect.
 - **Safety First**:
   - **Read-only by default**: Sub-agents start in `read-only` mode (enforced via native sandboxes on Codex and DSH). Write/command escalations pause and return an approval request to your lead assistant so you only interact in one place.
-  - **OS-level recursion & orphan protection**: All worker processes run inside Windows Job Objects (`KILL_ON_JOB_CLOSE`). If the hub exits or crashes, the Windows kernel cleans up the entire worker process tree immediately, and nested sub-agents are blocked from recursively calling back into the hub.
+  - **OS-level recursion & orphan protection**: Windows uses Job Objects. Linux uses a systemd user service and per-worker cgroups with credential-checked Unix sockets. These isolate worker lifecycles, clean up descendants after daemon exit or failure, and reject recursive Hub calls from workers.
   - **Directory allowlist**: Assistants can only operate inside folders explicitly listed in `allowed_roots`.
 - **Lightweight Read-Only Web Observer**: A local `127.0.0.1` web page (protected by a 5-minute one-time login code) showing online/busy status, main-sub conversation logs, one-click native resume commands, and `.jsonl` / `.md` log export (with 30-day automatic cleanup).
 - **Minimal Footprint**: Single TypeScript/Node 26 repo with only 4 runtime dependencies (`@modelcontextprotocol/sdk`, `@agentclientprotocol/sdk`, `koffi`, `yaml`) and Node's built-in `node:sqlite`.
 
 ---
+
+## Local Setup on Linux
+
+Use Node `>= 26.13.1 < 27`, a systemd user session, and delegated cgroup v2 with `cgroup.kill`. Install and sign in to the Linux harnesses you want to use. The tested Ubuntu 22.04 setup uses Codex `0.171.0-alpha.13.2` and Antigravity `1.5.12`.
+
+```sh
+npm ci
+npm run build
+```
+
+Set absolute Linux paths in `~/.multi-harness-hub/config.json` under `allowed_roots`. The [Linux installation guide](LINUX.md) shows how to register the same shim in Codex, Antigravity, and Claude Code and verify your connection.
 
 ## Local Setup (Windows 11)
 
@@ -98,7 +109,7 @@ Restart or reload MCP in your assistant, and you will see **7 unified tools**: `
 
 ## Viewing Logs in the Read-Only Web Panel
 
-While at least one assistant is connected to the hub, run:
+While at least one assistant is connected to the hub, run `npm run web:token` on Linux or the following in Windows PowerShell.
 
 ```powershell
 npm.cmd run web:token
@@ -110,6 +121,18 @@ It prints a local `http://127.0.0.1:<port>` URL and a **5-minute single-use logi
 
 ## Verification & Project Layout
 
+On Linux, run these from a regular user session with the systemd user bus available.
+
+```sh
+npm run test:phase1
+npm run test:edge -- dist/test/web.test.js
+npm run smoke:p2
+npm run smoke:p1 -- --discover agy
+npm run smoke:p1 -- --full
+```
+
+The full smoke sends short live prompts to the native harnesses. The deterministic suite and Web smoke use synthetic data. On Windows, use the corresponding PowerShell commands.
+
 ```powershell
 npm.cmd run test:phase1                          # Core deterministic tests (zero LLM cost)
 npm.cmd run test:edge -- dist/test/web.test.js   # Web security & 30-day retention tests
@@ -119,7 +142,7 @@ npm.cmd run smoke:p2                             # Read-only Web panel HTTP smok
 - `src/daemon/` — Local hub daemon, Mode 1 lifecycle, SQLite store, session leases, task & approval state machine
 - `src/mcp-shim/` — Thin MCP stdio entrypoint and 7 frozen tool schemas
 - `src/adapters/` — `CodexAdapter` (`codex app-server`), `AgyAcpAdapter` (`agy acp`), `DshAcpAdapter` (`dsh --profile acp`)
-- `src/platform/` — Windows Named Pipe ACLs, Mutex election, and Win32 Job Object supervision
+- `src/platform/` — Linux Unix sockets, per-worker cgroups and systemd startup, plus Windows pipes, election and Job Objects
 - `src/web/` — Authenticated read-only local observer panel
 - `agent.md` — Concise operational instructions for AI agents using the hub
 - `docs/` — Local, Git-ignored architecture report and Phase 1–2 SOP & acceptance records

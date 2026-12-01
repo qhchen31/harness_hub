@@ -1,32 +1,45 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import type { WindowsJobs } from '../platform/windows-job.js';
+import type { WorkerSupervisor } from '../platform/index.js';
+import { isExecutable, pathExecutables } from '../platform/executables.js';
 import { GenericAcpAdapter, type ConfigOption, type History, type Slot } from './generic-acp.js';
-import { powershellLiteral, type Capabilities, type Permission } from './harness-adapter.js';
+import { shellLiteral, type Capabilities, type Permission } from './harness-adapter.js';
 
 export class AgyAcpAdapter extends GenericAcpAdapter {
-  readonly storeIdentity = path.join(homedir(), '.gemini', 'antigravity', 'conversations');
+  readonly storeIdentity = path.join(homedir(), '.gemini', process.platform === 'linux' ? 'antigravity-cli' : 'antigravity', 'conversations');
   readonly capabilities: Capabilities = {
     readOnlyStrength: 'best-effort', resumeMode: 'native', occupancyTrust: 'reported', cancelGuarantee: 'protocol',
   };
 
-  constructor(private readonly jobs: WindowsJobs, discoveryDirectory: string) {
+  constructor(private readonly jobs: WorkerSupervisor, discoveryDirectory: string, private readonly configured?: string) {
     super(discoveryDirectory);
   }
 
-  protected launch() {
+  protected workerDirectory(cwd: string): string | undefined {
+    // AGY 1.5.12 records a conversation under the ACP process's startup directory.
+    return process.platform === 'linux' ? cwd : undefined;
+  }
+
+  protected launch(_writable: boolean, cwd?: string) {
     const executable = this.executable();
-    if (!existsSync(executable)) throw new Error('AGY executable not found');
-    return this.jobs.spawn(executable, ['acp', '--sandbox', '--process-per-session']);
+    if (!executable || !existsSync(executable)) throw new Error('AGY executable not found');
+    return this.jobs.spawn(executable, ['acp', '--sandbox', '--process-per-session'], { cwd });
   }
 
   recoveryCommand(nativeId: string, cwd: string): string {
-    return `Set-Location -LiteralPath ${powershellLiteral(cwd)}; & ${powershellLiteral(this.executable())} --conversation ${powershellLiteral(nativeId)}`;
+    const executable = this.executable() ?? 'agy';
+    if (process.platform === 'win32') {
+      return `Set-Location -LiteralPath ${shellLiteral(cwd)}; & ${shellLiteral(executable)} --conversation ${shellLiteral(nativeId)}`;
+    }
+    return `cd -- ${shellLiteral(cwd)} && ${shellLiteral(executable)} --conversation ${shellLiteral(nativeId)}`;
   }
 
-  private executable(): string {
-    return process.env.MHH_AGY_EXE ?? path.join(homedir(), '.gemini', 'bin', 'agy.exe');
+  private executable(): string | undefined {
+    const override = process.env.MHH_AGY_EXE ?? this.configured;
+    if (process.platform === 'win32') return override ?? path.join(homedir(), '.gemini', 'bin', 'agy.exe');
+    if (override !== undefined) return isExecutable(override) ? override : undefined;
+    return [...pathExecutables('agy'), path.join(homedir(), '.local', 'bin', 'agy')].find(isExecutable);
   }
 
   protected writableSlot(): boolean {

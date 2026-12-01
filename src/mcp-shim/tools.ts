@@ -1,8 +1,9 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import { harnesses } from '../adapters/registry.js';
 
 const string = { type: 'string', minLength: 1 };
 const boolean = { type: 'boolean' };
-const harness = { type: 'string', enum: ['agy', 'dsh', 'codex'] };
+const harness = { type: 'string', enum: [...harnesses] };
 const permission = { type: 'string', enum: ['read-only', 'manual-approval', 'allow-all'] };
 const identifiers = { type: 'array', items: string, minItems: 1, maxItems: 64, uniqueItems: true };
 const timeout_sec = { type: 'integer', minimum: 0, maximum: 300 };

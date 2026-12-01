@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import type { WindowsJobs } from '../platform/windows-job.js';
+import type { WorkerSupervisor } from '../platform/index.js';
 import { desktopPatch } from './dsh-patch.js';
 import { GenericAcpAdapter, type History } from './generic-acp.js';
 import { powershellLiteral, type Capabilities, type Permission } from './harness-adapter.js';
@@ -15,7 +15,7 @@ export class DshAcpAdapter extends GenericAcpAdapter {
     readOnlyStrength: 'enforced', resumeMode: 'native', occupancyTrust: 'heuristic', cancelGuarantee: 'protocol',
   };
 
-  constructor(private readonly jobs: WindowsJobs, private readonly runtime: string) {
+  constructor(private readonly jobs: WorkerSupervisor, private readonly runtime: string) {
     super(runtime);
   }
 

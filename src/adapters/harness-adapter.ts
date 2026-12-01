@@ -63,3 +63,7 @@ export async function* turnOutput(turn: Promise<string>): AsyncIterable<string> 
 export function powershellLiteral(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
+
+export function shellLiteral(value: string): string {
+  return process.platform === 'win32' ? powershellLiteral(value) : `'${value.replaceAll("'", "'\"'\"'")}'`;
+}

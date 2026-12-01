@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import type { Owner } from '../src/daemon/control.js';
 import { Sessions } from '../src/daemon/sessions.js';
 import { HubStore } from '../src/daemon/store.js';
@@ -10,7 +11,7 @@ test('native aliases share one lease; force resumes only external occupancy; sam
   const store = new HubStore(':memory:');
   try {
     const cwd = resolve('.');
-    const raw = `/${cwd[0].toLowerCase()}%3A${cwd.slice(2).replaceAll('\\', '/')}`;
+    const raw = process.platform === 'win32' ? `/${cwd[0].toLowerCase()}%3A${cwd.slice(2).replaceAll('\\', '/')}` : pathToFileURL(cwd).href;
     const adapter = adapterFixture({
       async listSessions({ nativeId }) {
         const id = nativeId ?? 'unknown';

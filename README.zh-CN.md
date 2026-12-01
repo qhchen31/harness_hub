@@ -2,7 +2,7 @@
 
 [English (README.md)](./README.md) | [给 AI Agent 的使用说明 (agent.md)](./agent.md)
 
-**MultiHarnessHub** 是一个运行在你自己电脑上的轻量级本地协作中枢，用来让多个 AI 编程助手——**Google Antigravity (`agy`)**、**OpenAI Codex (`codex`)** 和 **DeepSeek Harness (`dsh`)**——能够安全、高效、持久化地互相协作。
+**MultiHarnessHub** 是一个支持 Linux 和 Windows 的轻量级本地协作中枢。两个平台均可连接 **Google Antigravity (`agy`)** 和 **OpenAI Codex (`codex`)**，Windows 还支持 **DeepSeek Harness (`dsh`)**。在 Linux 上，**Claude Code** 也可作为 MCP 主控，把任务交给 Codex 或 Antigravity。
 
 ---
 
@@ -19,17 +19,28 @@
 
 ## 已实现的核心能力
 
-- **谁都可以当主控**：无论是 `agy`、`codex` 还是 `dsh`，都可以随时作为主助手，把任务单发给某一个助手，或**并行广播**给多个助手同时处理。
+- **谁都可以当主控**：接入 MCP 的主助手可以向当前平台上的原生助手单发任务，或**并行广播**给多个助手同时处理。
 - **原生历史会话互通**：可以直接列出各桌面软件里已有的历史对话（`hub_list_sessions`）并精确恢复续聊；跨助手产生的对话也会写回各软件原生历史，事后随时可以在原桌面 GUI 中查看或手动接管。
 - **按需拉起、常驻复用（Mode 1）**：第一个助手启动 MCP 时自动在后台拉起中枢，后续所有助手共用同一个中枢，消除重复冷启动开销；全部助手断开且空闲超时后自动退出，不长期占内存。
 - **纵深安全与防孤儿机制**：
   - **默认只读安全档**：子助手默认以只读权限启动（Codex 与 DSH 均由原生沙箱强制阻断写入）；需要写文件或执行变更时暂停并回传给主控对话，由你在一个界面里统一确认。
-  - **Windows 内核级进程树托管与防套娃**：所有子助手运行在 Windows Job Object（`KILL_ON_JOB_CLOSE`）中，中枢退出或崩溃时系统内核瞬间清理整棵子孙进程树；同时通过内核校验阻止子助手套娃回连中枢。
+  - **内核级进程树托管与防套娃**：Windows 使用 Job Object。Linux 使用 systemd 用户服务、每个子助手独立的 cgroup，以及校验对端身份的 Unix socket。中枢退出或崩溃后会清理受管理的子进程，并阻止子助手回连中枢。
   - **目录白名单**：只允许操作你在 `allowed_roots` 中明确授权的文件夹。
 - **纯只读轻量 Web 观察面板**：独立监听本机 `127.0.0.1`（需通过命令行现领 5 分钟一次性口令登录），支持查看各助手在线/忙碌状态、主从对话记录、一键复制原生恢复命令以及导出 `.jsonl` / `.md` 日志（默认保留 30 天自动清理）。
 - **极简零冗余**：单仓 TypeScript + Node 26，仅 4 个运行依赖（`@modelcontextprotocol/sdk`、`@agentclientprotocol/sdk`、`koffi`、`yaml`），数据库直接使用 Node 26 内置的 `node:sqlite`。
 
 ---
+
+## 在 Linux 上安装
+
+准备 Node `>= 26.13.1 < 27`、systemd 用户会话，以及支持 `cgroup.kill` 的 cgroup v2。安装并登录要使用的原生助手。已在 Ubuntu 22.04 上验证 Codex `0.171.0-alpha.13.2` 与 Antigravity `1.5.12`。
+
+```sh
+npm ci
+npm run build
+```
+
+在 `~/.multi-harness-hub/config.json` 的 `allowed_roots` 中填写允许访问的 Linux 绝对路径。Codex、Antigravity 和 Claude Code 的 MCP 注册与验证步骤见 [Linux 安装指南](LINUX.md)。
 
 ## 本地安装与使用指南（Windows 11）
 
@@ -98,7 +109,7 @@ npm.cmd run build
 
 ## 打开纯只读 Web 观察面板
 
-在任意一个主助手连上中枢后，在终端运行：
+在任意一个主助手连上中枢后，Linux 上运行 `npm run web:token`，或在 Windows PowerShell 中运行下面的命令。
 
 ```powershell
 npm.cmd run web:token
@@ -110,6 +121,8 @@ npm.cmd run web:token
 
 ## 测试验证与目录结构
 
+在 Linux 上，将下列命令中的 `npm.cmd` 换成 `npm`。另可用 `npm run smoke:p1 -- --full` 验证两个原生助手、并行广播、会话恢复与进程清理，此命令会调用真实模型。
+
 ```powershell
 npm.cmd run test:phase1                          # 核心确定性边界测试（零模型费用）
 npm.cmd run test:edge -- dist/test/web.test.js   # Web 安全防护与 30 天日志清理测试
@@ -119,7 +132,7 @@ npm.cmd run smoke:p2                             # Web 只读面板端到端 HTT
 - `src/daemon/` — 中枢守护进程、Mode 1 生命周期、SQLite 持久化、会话租约、任务与审批状态机
 - `src/mcp-shim/` — 薄 MCP stdio 转发入口与 7 个冻结工具定义
 - `src/adapters/` — `CodexAdapter`、`AgyAcpAdapter`、`DshAcpAdapter` 三端适配器
-- `src/platform/` — Windows 命名管道 ACL、Mutex 选主与 Win32 Job Object 监管
+- `src/platform/` — Linux Unix socket、cgroup 与 systemd 启动，以及 Windows 命名管道、选主与 Job Object 监管
 - `src/web/` — 独立鉴权纯只读 Web 观察面板
 - `agent.md` — 面向 AI Agent 的精简操作手册
 - `docs/` — 本地架构设计报告与 Phase 1–2 实施/验收记录，由 Git 忽略

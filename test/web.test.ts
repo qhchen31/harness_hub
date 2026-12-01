@@ -9,8 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { acceptControl, requestWebToken } from '../src/daemon/control.js';
 import { endpointFor, Lifecycle, publishDiscovery, runtimeDirectory } from '../src/daemon/lifecycle.js';
 import { HubStore } from '../src/daemon/store.js';
-import { listenExclusive } from '../src/platform/windows.js';
-import { WindowsJobs } from '../src/platform/windows-job.js';
+import { platform } from '../src/platform/index.js';
 import { formatExport, removeExpiredExports, retentionMs, startWeb, type Conversation } from '../src/web/server.js';
 
 type Reply = { status: number; headers: IncomingHttpHeaders; body: string };
@@ -38,9 +37,9 @@ function http(base: string, route: string, options: {
   });
 }
 
-test('web-auth uses the local guarded pipe, exact hosts and same-origin one-shot exchange', { timeout: 10_000 }, async () => {
+test('web-auth uses local peer credentials, exact hosts and same-origin one-shot exchange', { timeout: 10_000 }, async () => {
   const directory = runtimeDirectory(mkdtempSync(path.join(tmpdir(), 'mhh-web-')));
-  const jobs = new WindowsJobs();
+  const jobs = process.platform === 'win32' ? platform.createSupervisor() : undefined;
   let time = Date.now();
   const surface = await startWeb({
     port: 0, exportDirectory: path.join(directory, 'exports'), now: () => time,
@@ -49,9 +48,9 @@ test('web-auth uses the local guarded pipe, exact hosts and same-origin one-shot
   const endpoint = endpointFor(directory);
   const discovery = publishDiscovery(directory, endpoint);
   const lifecycle = new Lifecycle(250);
-  const listener = listenExclusive(endpoint, (stream) => {
+  const listener = await platform.listenExclusive(endpoint, (stream) => {
     acceptControl(stream, discovery, lifecycle, {
-      classify: (pid) => jobs.classify(pid), issueWebToken: () => surface.issue(),
+      classify: (pid) => jobs?.classify(pid) ?? (pid === process.pid ? 'host' : 'denied'), issueWebToken: () => surface.issue(),
     });
   }, (error) => { throw error; });
   assert.ok(listener);
@@ -84,13 +83,15 @@ test('web-auth uses the local guarded pipe, exact hosts and same-origin one-shot
     assert.equal((await login(second.token, '/login', { 'Sec-Fetch-Site': 'same-site' })).status, 403);
     assert.equal((await login(first.token)).status, 401);
 
-    const cli = fileURLToPath(new URL('../src/daemon/web-token.js', import.meta.url));
-    const nested = jobs.spawn(process.execPath, [cli, '--runtime', directory]);
-    let leaked = '';
-    nested.stdout.setEncoding('utf8').on('data', (chunk: string) => { leaked += chunk; });
-    for (let attempt = 0; attempt < 50 && !nested.exited; attempt++) await delay(30);
-    assert.equal(nested.exited, true);
-    assert.equal(leaked, '');
+    if (jobs) {
+      const cli = fileURLToPath(new URL('../src/daemon/web-token.js', import.meta.url));
+      const nested = jobs.spawn(process.execPath, [cli, '--runtime', directory]);
+      let leaked = '';
+      nested.stdout.setEncoding('utf8').on('data', (chunk: string) => { leaked += chunk; });
+      for (let attempt = 0; attempt < 50 && !nested.exited; attempt++) await delay(30);
+      assert.equal(nested.exited, true);
+      assert.equal(leaked, '');
+    }
     const accepted = await login(second.token);
     assert.equal(accepted.status, 200);
     const auth = accepted.headers['set-cookie']![0];
@@ -109,7 +110,7 @@ test('web-auth uses the local guarded pipe, exact hosts and same-origin one-shot
     lifecycle.state = 'DRAINING';
     await assert.rejects(requestWebToken(directory), /draining/);
   } finally {
-    await jobs.stopAll();
+    await jobs?.stopAll();
     listener.close();
     surface.close();
     rmSync(directory, { recursive: true, force: true });

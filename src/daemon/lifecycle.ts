@@ -1,8 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { currentUserSid } from '../platform/windows.js';
+import { platform } from '../platform/index.js';
 
 export interface Discovery {
   instance_id: string;
@@ -12,15 +12,11 @@ export interface Discovery {
 }
 
 export function runtimeDirectory(directory = path.join(homedir(), '.multi-harness-hub')): string {
-  mkdirSync(directory, { recursive: true });
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
   return realpathSync.native(directory);
 }
 
-export function endpointFor(directory: string): string {
-  const sid = currentUserSid();
-  const hash = createHash('sha256').update(directory.toLowerCase()).digest('hex').slice(0, 24);
-  return `\\\\.\\pipe\\mhh-${sid}-${hash}`;
-}
+export const endpointFor = platform.endpointFor;
 
 export function publishDiscovery(directory: string, endpoint: string): Discovery {
   const file = path.join(directory, 'daemon.json');
@@ -29,7 +25,7 @@ export function publishDiscovery(directory: string, endpoint: string): Discovery
     instance_id: randomUUID(), generation: randomUUID(), endpoint, pid: process.pid,
   };
   try {
-    writeFileSync(temporary, JSON.stringify(discovery), { flag: 'wx' });
+    writeFileSync(temporary, JSON.stringify(discovery), { flag: 'wx', mode: 0o600 });
     renameSync(temporary, file);
   } finally {
     rmSync(temporary, { force: true });

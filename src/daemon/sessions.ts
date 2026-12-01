@@ -1,21 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { HarnessAdapter, NativeSession, OpenSession, Permission } from '../adapters/harness-adapter.js';
-import type { Caller, Owner } from './control.js';
+import type { Harness } from '../adapters/registry.js';
+import type { Owner } from './control.js';
 import { HubError, invalid } from './errors.js';
 import type { HubStore } from './store.js';
 
 export function resolveWorkingDir(input: string, allowedRoots: string[]): string {
-  if (!path.win32.isAbsolute(input) || /^(?:[\\/]{2}[?.][\\/]|[\\/](?![\\/]))/.test(input)) {
-    return invalid('Expected an absolute working directory outside the Windows device namespace');
+  if (!path.isAbsolute(input) || (process.platform === 'win32' && /^(?:[\\/]{2}[?.][\\/]|[\\/](?![\\/]))/.test(input))) {
+    return invalid('Expected an absolute working directory');
   }
-  const resolved = path.win32.resolve(input);
-  if (resolved.startsWith('\\\\') && !allowedRoots.some((root) => root.startsWith('\\\\') && contains(path.win32.resolve(root), resolved))) {
+  const resolved = path.resolve(input);
+  if (process.platform === 'win32' && resolved.startsWith('\\\\')
+    && !allowedRoots.some((root) => root.startsWith('\\\\') && contains(path.resolve(root), resolved))) {
     throw new HubError('POLICY_UNENFORCEABLE', 'UNC path is outside explicitly configured roots', 'Select an allowed directory');
   }
   const cwd = realpathSync.native(resolved);
   if (!allowedRoots.some((root) => {
+    if (process.platform === 'linux' && !path.isAbsolute(root)) return false;
     try {
       return contains(realpathSync.native(root), cwd);
     } catch (error) {
@@ -29,24 +33,29 @@ export function resolveWorkingDir(input: string, allowedRoots: string[]): string
   return cwd;
 }
 
-export function historyCwd(harness: Caller, raw: string): string {
+export function historyCwd(harness: Harness, raw: string): string {
+  if (process.platform === 'linux') return harness === 'agy' && raw.startsWith('file://') ? fileURLToPath(raw) : raw;
   if (harness !== 'agy' || !/^\/[a-z]%3a(?:\/|$)/i.test(raw)) return raw;
   return decodeURIComponent(raw.slice(1)).replaceAll('/', '\\');
 }
 
 function contains(root: string, pathName: string): boolean {
-  const relative = path.win32.relative(root.toLowerCase(), pathName.toLowerCase());
-  return relative !== '..' && !relative.startsWith('..\\') && !path.win32.isAbsolute(relative);
+  const relative = path.relative(pathIdentity(root), pathIdentity(pathName));
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+function pathIdentity(directory: string): string {
+  return process.platform === 'win32' ? directory.toLowerCase() : directory;
 }
 
 function nativeKey(id: string): string {
   return /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id) ? id.toLowerCase() : id;
 }
 
-export type Adapters = Partial<Record<Caller, HarnessAdapter>>;
+export type Adapters = Partial<Record<Harness, HarnessAdapter>>;
 export interface HubSession {
   hubId: string;
-  harness: Caller;
+  harness: Harness;
   owner: Owner;
   adapter: HarnessAdapter;
   native: NativeSession;
@@ -69,7 +78,7 @@ export class Sessions {
     private readonly maximum: Permission,
   ) {}
 
-  adapter(harness: Caller): HarnessAdapter {
+  adapter(harness: Harness): HarnessAdapter {
     const instance = this.adapters[harness];
     if (!instance) throw new HubError('WORKER_LOST', 'Harness is unavailable', 'Check the installed Adapter');
     return instance;
@@ -87,7 +96,7 @@ export class Sessions {
     return session;
   }
 
-  async open(owner: Owner, harness: Caller, options: OpenSession & {
+  async open(owner: Owner, harness: Harness, options: OpenSession & {
     alias?: string; force: boolean; allowSameNew: boolean;
   }): Promise<object> {
     const cwd = this.directory(options.cwd);
@@ -119,7 +128,7 @@ export class Sessions {
           .find((item) => nativeKey(item.nativeId) === nativeKey(target));
         if (!match) return invalid('Native session could not be found');
         const historical = this.directory(historyCwd(harness, match.cwd));
-        if (historical.toLowerCase() !== cwd.toLowerCase()) return invalid('working_dir differs from the native session');
+        if (pathIdentity(historical) !== pathIdentity(cwd)) return invalid('working_dir differs from the native session');
         if (match.occupancyUnknown && !options.force) {
           throw new HubError('SESSION_BUSY', 'Native GUI occupancy is unknown', 'Confirm the native session is idle, then use force_resume explicitly');
         }
@@ -161,7 +170,7 @@ export class Sessions {
     }
   }
 
-  async list(harness: Caller, limit: number, cwd?: string): Promise<object[]> {
+  async list(harness: Harness, limit: number, cwd?: string): Promise<object[]> {
     const adapter = this.adapter(harness);
     const sessions = await adapter.listSessions({ limit, cwd: cwd ? this.directory(cwd) : undefined });
     return sessions.map((item) => {
@@ -242,7 +251,7 @@ export class Sessions {
     return overlaps ? ['OVERLAPPING_WRITABLE_DIRECTORIES'] : [];
   }
 
-  private key(harness: Caller, store: string, nativeId: string): string {
+  private key(harness: Harness, store: string, nativeId: string): string {
     return JSON.stringify([harness, store, nativeKey(nativeId)]);
   }
 }

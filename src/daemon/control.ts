@@ -3,10 +3,10 @@ import { createConnection } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { spawnDetached, type NativePipeConnection } from '../platform/windows.js';
+import { isCaller, type Caller } from '../adapters/registry.js';
+import { platform, type Peer, type PeerKind } from '../platform/index.js';
 import { endpointFor, readDiscovery, type Discovery, type Lifecycle } from './lifecycle.js';
 
-export type Caller = 'agy' | 'dsh' | 'codex';
 type CallerIdentity = { caller: Caller; nativeId?: string; shimId?: string };
 export type Owner = { caller: Caller; nativeId?: string; id: string; disconnected?: boolean };
 type Frame = Record<string, unknown>;
@@ -43,14 +43,14 @@ export function sendFrame(stream: Duplex, frame: Frame, written?: () => void): v
 }
 
 export interface ControlHandlers {
-  classify(pid: number): 'host' | 'nested' | 'denied';
+  classify(pid: number): PeerKind;
   call?(owner: Owner, method: string, params: unknown): unknown;
   disconnect?(owner: Owner): void;
   issueWebToken?(): { token: string; url: string; expires_at: string };
 }
 
 export function acceptControl(
-  stream: NativePipeConnection,
+  stream: Peer,
   discovery: Discovery,
   lifecycle: Lifecycle,
   handlers: ControlHandlers,
@@ -85,7 +85,7 @@ export function acceptControl(
       }
       if (frame.type !== 'hello') return refuse('denied');
       const caller = frame.caller;
-      if (caller !== 'agy' && caller !== 'dsh' && caller !== 'codex') {
+      if (!isCaller(caller)) {
         refuse('denied');
         return;
       }
@@ -239,7 +239,7 @@ export async function connectMode1(directory: string, owner: CallerIdentity): Pr
       }
     }
     if (Date.now() >= nextSpawn) {
-      await spawnDetached(daemon, ['--runtime', directory]);
+      await platform.spawnDetached(daemon, ['--runtime', directory], directory);
       nextSpawn = Date.now() + 1_000;
     }
     await delay(80);
