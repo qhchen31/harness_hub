@@ -44,15 +44,15 @@ function scannedCodex(): string[] {
   }
 }
 
-function compatibleCodex(executable: string): boolean {
-  if (process.platform === 'win32') {
-    if (!path.isAbsolute(executable) || !desktopExe.test(executable) || !existsSync(executable)) return false;
-  } else if (!isExecutable(executable)) return false;
+function isCodexExecutable(executable: string): boolean {
+  if (!isExecutable(executable) || (process.platform === 'win32' && path.extname(executable).toLowerCase() !== '.exe')) {
+    return false;
+  }
   try {
     const version = execFileSync(executable, ['--version'], {
       encoding: 'utf8', windowsHide: true, timeout: 4_000, stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-    return /^codex-cli 0\.171\.\d+(?:[-+][\w.+-]+)?$/.test(version);
+    return /^codex-cli[ \t]+\S+$/.test(version);
   } catch {
     return false;
   }
@@ -61,20 +61,21 @@ function compatibleCodex(executable: string): boolean {
 export function locateCodex(configured?: string): string {
   const override = process.env.MHH_CODEX_EXE ?? configured;
   if (override !== undefined) {
-    if (compatibleCodex(override)) return override;
-    throw new Error('Configured Codex executable is unavailable or outside the supported 0.171.x protocol line');
+    if (isCodexExecutable(override)) return override;
+    throw new Error('Set MHH_CODEX_EXE or codex_exe to an absolute path to a runnable Codex executable');
   }
   if (process.platform === 'linux') {
-    const discovered = [...pathExecutables('codex'), '/usr/lib/chatgpt/resources/codex'].find(compatibleCodex);
+    const discovered = [...pathExecutables('codex'), '/usr/lib/chatgpt/resources/codex'].find(isCodexExecutable);
     if (discovered) return discovered;
-    throw new Error('No compatible Linux Codex executable found (expected protocol line 0.171.x)');
+    throw new Error('No runnable Codex executable found on Linux; check PATH or set codex_exe');
   }
   const pathEntries = (process.env.Path ?? process.env.PATH ?? '').split(path.delimiter);
-  const discovered = registeredCodex().find(compatibleCodex)
-    ?? pathEntries.map((entry) => path.join(entry, 'codex.exe')).find(compatibleCodex)
-    ?? scannedCodex().find(compatibleCodex);
+  const isDesktopCodex = (executable: string) => desktopExe.test(executable) && isCodexExecutable(executable);
+  const discovered = registeredCodex().find(isDesktopCodex)
+    ?? pathEntries.map((entry) => path.join(entry, 'codex.exe')).find(isDesktopCodex)
+    ?? scannedCodex().find(isDesktopCodex);
   if (discovered) return discovered;
-  throw new Error('No compatible WindowsApps Codex executable found (expected protocol line 0.171.x)');
+  throw new Error('No runnable OpenAI Codex executable found in WindowsApps; check the installation or set codex_exe');
 }
 
 export function mcpOverrides(): string[] {
@@ -96,6 +97,7 @@ export class CodexAdapter implements HarnessAdapter {
     readOnlyStrength: 'enforced', resumeMode: 'native', occupancyTrust: 'reported', cancelGuarantee: 'protocol',
   };
   private worker?: WorkerProcess;
+  private ready = false;
   private resolvedExecutable?: string;
   private starting?: Promise<void>;
   private sequence = 0;
@@ -105,7 +107,7 @@ export class CodexAdapter implements HarnessAdapter {
   constructor(private readonly jobs: WorkerSupervisor, private readonly executable?: string) {}
 
   get online(): boolean {
-    return Boolean(this.worker && !this.worker.stopping && !this.worker.exited);
+    return Boolean(this.ready && this.worker && !this.worker.stopping && !this.worker.exited);
   }
 
   recoveryCommand(nativeId: string, cwd: string): string {
@@ -228,8 +230,12 @@ export class CodexAdapter implements HarnessAdapter {
       capabilities: null,
     };
     try {
-      await this.request('initialize', params);
+      const result = await this.request('initialize', params);
+      if (this.worker !== worker || !result || typeof result !== 'object' || Array.isArray(result)) {
+        throw new Error('Codex app-server did not complete initialize');
+      }
       this.output({ method: 'initialized' });
+      this.ready = true;
     } catch (error) {
       await worker.stop();
       throw error;
@@ -238,6 +244,7 @@ export class CodexAdapter implements HarnessAdapter {
 
   private workerLost(worker: WorkerProcess): void {
     if (this.worker !== worker) return;
+    this.ready = false;
     this.worker = undefined;
     this.starting = undefined;
     const error = new Error('Codex app-server disconnected');

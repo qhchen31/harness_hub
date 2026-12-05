@@ -34,13 +34,15 @@ If you use more than one AI coding assistant on the same computer, connecting th
 - **Lightweight Read-Only Web Observer**: A local `127.0.0.1` web page (protected by a 5-minute one-time login code) showing online/busy status, main-sub conversation logs, one-click native resume commands, and `.jsonl` / `.md` log export (with 30-day automatic cleanup).
 - **Minimal Footprint**: Single TypeScript/Node 26 repo with only 4 runtime dependencies (`@modelcontextprotocol/sdk`, `@agentclientprotocol/sdk`, `koffi`, `yaml`) and Node's built-in `node:sqlite`.
 
+Harness availability is checked at runtime. Codex must identify itself with `codex --version` and complete `app-server initialize`. Antigravity and DSH must complete ACP `initialize`. The versions below record tested configurations. Compatibility with another release depends on its protocol behavior.
+
 ---
 
 ## Local Setup on Linux
 
 ### 1. Prerequisites and build
 
-Use Node.js `>=26.13.1 <27` and a regular login session with a running systemd user manager and delegated cgroup v2 with `cgroup.kill`. The migration was exercised on Ubuntu 22.04 x86-64 with kernel 5.15 and systemd 249, using Codex `0.171.0-alpha.13.2` and Antigravity `1.5.12`. Install and sign in to the native workers you need. Codex needs a `0.171.x` executable with `app-server`. Antigravity needs `agy acp` with `--sandbox` and `--process-per-session`.
+Use Node.js `>=26.13.1 <27` and a regular login session with a running systemd user manager and delegated cgroup v2 with `cgroup.kill`. The migration was exercised on Ubuntu 22.04 x86-64 with kernel 5.15 and systemd 249, using Codex `0.171.0-alpha.13.2` and Antigravity `1.5.12`. Install and sign in to the native workers you need. Codex needs `app-server`. Antigravity needs `agy acp` with `--sandbox` and `--process-per-session`.
 
 Run from the checkout as the same Linux user who runs the MCP hosts. The filesystem check should print `cgroup2fs`.
 
@@ -123,7 +125,7 @@ journalctl --user -u 'multi-harness-hub-*.service' -n 40
 - **Node.js `>= 26.13.1 < 27`** (uses built-in `node:sqlite`)
 - One or more supported local assistants installed:
   - **Antigravity (`agy`)** with `agy acp --sandbox --process-per-session` (tested with `1.5.18`)
-  - **OpenAI Codex Desktop** (WindowsApps executable on the `0.171.x` protocol line, with `codex app-server`)
+  - **OpenAI Codex Desktop** with `codex app-server` (tested baseline `0.171.0`, discovery and initialization verified with `0.174.0-alpha.17`)
   - **DeepSeek Harness (`dsh`)** (Desktop app with `--profile acp`; OpenRouter models configured in DSH Desktop are auto-discovered)
 
 ### 2. Install & Build
@@ -152,6 +154,7 @@ Create `%USERPROFILE%\.multi-harness-hub\config.json` and list the project direc
 - `max_permission` (optional): `"allow-all"` (default) or `"manual-approval"` (hard ceiling preventing agents from switching to auto-approve).
 - `idle_timeout_ms` (optional): How long the hub stays warm after all assistants disconnect.
 - Set `codex_exe` or `agy_exe` to an absolute executable path to override auto-discovery. `MHH_CODEX_EXE` and `MHH_AGY_EXE` take precedence when set in the environment of the host that starts the daemon.
+- Codex auto-discovery selects the OpenAI Store package in WindowsApps. An explicit Codex override can point to a trusted `.exe` outside that package.
 - Set `web_port` to a fixed loopback port or leave it at `0` for automatic selection.
 
 ### 4. Connect Your AI Assistants (MCP Config)

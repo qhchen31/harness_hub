@@ -14,6 +14,7 @@ Settings (`working_dir`, `model`, `effort`, `permission`) are **sticky on the Hu
 
 1. **`hub_list_harnesses(include_models_for?)`**
    - Default returns compact online status + capabilities (`readOnlyStrength`, `resumeMode`, `occupancyTrust`).
+   - Availability depends on a successful runtime handshake (`app-server initialize` for Codex and ACP `initialize` for Antigravity and DSH). The host setup sections record the validated versions.
    - Pass `include_models_for` only when you need a live model list. Use `agy` or `codex` on Linux. On Windows, `dsh` also includes OpenRouter models from Desktop `llm-pi-ai`.
 2. **`hub_list_sessions(harness, working_dir?, limit?)`**
    - Lists native GUI/CLI historical sessions (`native_session_id`, `hub_session_id`, `working_dir`, `title`, `model`, `occupied`).
@@ -66,5 +67,6 @@ Example `~/.multi-harness-hub/config.json` for Linux. On Windows use absolute dr
 ```
 - `max_permission`: `"allow-all"` (default) or `"manual-approval"` (hard ceiling).
 - `codex_exe` and `agy_exe` (optional): absolute native executable paths when auto-discovery needs an override.
+- Windows Codex auto-discovery uses the OpenAI Store package in WindowsApps. Set `codex_exe` to an absolute path to a trusted `.exe` to select a separate installation.
 - `web_port` (optional): fixed `127.0.0.1` port for the read-only observer panel (0 = auto).
 - **View conversations / export logs**: While a harness is connected, run `npm run web:token` on Linux or `npm.cmd run web:token` on Windows. From outside the checkout, invoke `web-token.sh` or `web-token.cmd` via its full path. The command prints the loopback panel URL and a five-minute one-time login code.

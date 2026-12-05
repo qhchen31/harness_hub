@@ -34,13 +34,15 @@
 - **纯只读轻量 Web 观察面板**：独立监听本机 `127.0.0.1`（需通过命令行现领 5 分钟一次性口令登录），支持查看各助手在线/忙碌状态、主从对话记录、一键复制原生恢复命令以及导出 `.jsonl` / `.md` 日志（默认保留 30 天自动清理）。
 - **极简零冗余**：单仓 TypeScript + Node 26，仅 4 个运行依赖（`@modelcontextprotocol/sdk`、`@agentclientprotocol/sdk`、`koffi`、`yaml`），数据库直接使用 Node 26 内置的 `node:sqlite`。
 
+Harness 是否可用由运行时握手确定。Codex 须通过 `codex --version` 身份检查并完成 `app-server initialize`，Antigravity 与 DSH 须完成 ACP `initialize`。下文版本号记录已验证的环境，其他版本的兼容性取决于实际协议行为。
+
 ---
 
 ## 在 Linux 上安装
 
 ### 1. 环境准备与构建
 
-使用 Node.js `>=26.13.1 <27`，在常规登录会话中运行，并确保 systemd 用户管理器可用、已委托的 cgroup v2 支持 `cgroup.kill`。迁移时在 Ubuntu 22.04 x86-64（内核 5.15、systemd 249）上验证了 Codex `0.171.0-alpha.13.2` 和 Antigravity `1.5.12`。安装并登录需要的原生助手。Codex 须使用支持 `app-server` 的 `0.171.x` 可执行文件。Antigravity 的 `agy acp` 须支持 `--sandbox` 和 `--process-per-session`。
+使用 Node.js `>=26.13.1 <27`，在常规登录会话中运行，并确保 systemd 用户管理器可用、已委托的 cgroup v2 支持 `cgroup.kill`。迁移时在 Ubuntu 22.04 x86-64（内核 5.15、systemd 249）上验证了 Codex `0.171.0-alpha.13.2` 和 Antigravity `1.5.12`。安装并登录需要的原生助手。Codex 须支持 `app-server`。Antigravity 的 `agy acp` 须支持 `--sandbox` 和 `--process-per-session`。
 
 使用与 MCP 主控相同的 Linux 用户在仓库根目录执行。文件系统检查应输出 `cgroup2fs`。
 
@@ -123,7 +125,7 @@ journalctl --user -u 'multi-harness-hub-*.service' -n 40
 - **Node.js `>= 26.13.1 < 27`**（需内置 `node:sqlite`）
 - 本机已安装以下至少一个 AI 编程工具：
   - **Antigravity (`agy`)**（支持 `agy acp --sandbox --process-per-session`，已验证 `1.5.18`）
-  - **OpenAI Codex Desktop**（WindowsApps 中支持 `codex app-server` 的 `0.171.x` 协议版本）
+  - **OpenAI Codex Desktop**（支持 `codex app-server`，已验证基线 `0.171.0`，另已验证 `0.174.0-alpha.17` 的发现与握手）
   - **DeepSeek Harness (`dsh`)**（桌面版 `--profile acp`，自动继承桌面端 `llm-pi-ai` 中的 OpenRouter 等第三方模型配置）
 
 ### 2. 安装依赖并编译
@@ -152,6 +154,7 @@ npm.cmd run build
 - `max_permission`（可选）：默认 `"allow-all"`；改为 `"manual-approval"` 可硬封顶，禁止任何助手自行切为全放行。
 - `idle_timeout_ms`（可选）：全部主控断开后保持热态的空闲超时时间（毫秒）。
 - 可用 `codex_exe` 或 `agy_exe` 填写可执行文件的绝对路径以覆盖自动查找。拉起守护进程的主控环境中如设置了 `MHH_CODEX_EXE` 或 `MHH_AGY_EXE`，则以环境变量为准。
+- Windows 上自动查找 Codex 时使用 WindowsApps 内的 OpenAI 商店包。显式配置可指向包外可信来源的 `.exe`。
 - 可用 `web_port` 固定本机回环端口，设为 `0` 时自动分配。
 
 ### 4. 在各助手中接入 MCP
